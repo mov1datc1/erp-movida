@@ -4,7 +4,9 @@ import { prisma } from '@/lib/prisma';
 import { decryptSecret } from '@/lib/secretEncryption';
 import type {
   JiraFieldOption,
+  JiraIssueFollowUpUpdate,
   JiraIssueSnapshot,
+  JiraIssueWriteBackResult,
   JiraSubtaskSnapshot,
   JiraLexLatinConfigView,
   LexLatinDailyPoint,
@@ -640,4 +642,336 @@ export function enrichReportWithSubtasks(report: LexLatinReportData): LexLatinRe
       maxSubtasksPerTicket,
     },
   };
+}
+
+function buildAdfDocument(text: string) {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  return {
+    type: 'doc',
+    version: 1,
+    content: (lines.length ? lines : ['Actualización registrada vía Movida ERP.']).map((line) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text: line }],
+    })),
+  };
+}
+
+function formatJiraDuration(hours: number): string {
+  const totalMinutes = Math.max(1, Math.round(hours * 60));
+  if (totalMinutes % 60 === 0) return `${totalMinutes / 60}h`;
+  return `${totalMinutes}m`;
+}
+
+interface JiraTransitionItem {
+  id: string;
+  name: string;
+  to?: { name?: string };
+}
+
+const STATUS_SYNONYM_GROUPS: string[][] = [
+  ['resuelta', 'resuelto', 'resolved', 'listo', 'lista', 'done', 'terminada', 'terminado', 'completada', 'completado', 'finalizada', 'finalizado', 'solucionada', 'solucionado', 'desplegada', 'desplegado'],
+  ['cerrada', 'cerrado', 'closed'],
+  ['en curso', 'en progreso', 'in progress', 'trabajando', 'activo', 'desarrollo', 'atendiendo'],
+  ['pendiente', 'por hacer', 'abierto', 'abierta', 'to do', 'todo', 'open', 'backlog', 'nuevo', 'nueva'],
+  ['en espera', 'esperando', 'waiting', 'pausado', 'pausada', 'bloqueado', 'bloqueada', 'on hold', 'esperando al cliente'],
+  ['cancelada', 'cancelado', 'cancelled', 'canceled', 'rechazada', 'rechazado', 'descartada', 'descartado'],
+];
+
+function findMatchingTransition(transitions: JiraTransitionItem[], desiredStatus: string): JiraTransitionItem | null {
+  const target = normalizedText(desiredStatus).trim();
+  if (!target) return null;
+
+  // 1. Exact match against transition name or destination status name
+  const exact = transitions.find((t) => {
+    const tName = normalizedText(t.name).trim();
+    const toName = normalizedText(t.to?.name || '').trim();
+    return tName === target || (toName && toName === target);
+  });
+  if (exact) return exact;
+
+  // 2. Substring match
+  const partial = transitions.find((t) => {
+    const tName = normalizedText(t.name).trim();
+    const toName = normalizedText(t.to?.name || '').trim();
+    return (tName && (tName.includes(target) || target.includes(tName)))
+      || (toName && (toName.includes(target) || target.includes(toName)));
+  });
+  if (partial) return partial;
+
+  // 3. Synonym group match
+  const group = STATUS_SYNONYM_GROUPS.find((synonyms) =>
+    synonyms.some((syn) => target === syn || target.includes(syn) || syn.includes(target)),
+  );
+  if (!group) return null;
+
+  return transitions.find((t) => {
+    const candidates = [normalizedText(t.name).trim(), normalizedText(t.to?.name || '').trim()].filter(Boolean);
+    return candidates.some((cand) => group.some((syn) => cand === syn || cand.includes(syn)));
+  }) || null;
+}
+
+/**
+ * Aplica actualizaciones parseadas de una respuesta de seguimiento a un ticket de Jira (REST API v3).
+ * Cada operación se ejecuta de manera aislada para registrar éxitos parciales y errores sin abortar el lote.
+ */
+export async function updateJiraIssueFromFollowUp(
+  issueKey: string,
+  update: JiraIssueFollowUpUpdate,
+  config?: StoredJiraLexLatinConfig,
+): Promise<JiraIssueWriteBackResult> {
+  const normalizedKey = issueKey.trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9]+-\d+$/.test(normalizedKey)) {
+    return {
+      key: normalizedKey,
+      applied: false,
+      fieldsUpdated: [],
+      summary: 'Clave de ticket Jira inválida.',
+      error: `Clave inválida: ${issueKey}`,
+    };
+  }
+
+  const stored = config || await getStoredJiraLexLatinConfig();
+  if (!stored) {
+    return {
+      key: normalizedKey,
+      applied: false,
+      fieldsUpdated: [],
+      summary: 'Integración Jira no configurada.',
+      error: 'Configura la integración Jira / LexLatin antes de actualizar tickets.',
+    };
+  }
+
+  const fieldsUpdated: string[] = [];
+  const notes: string[] = [];
+  const errors: string[] = [];
+
+  // 1. Worklog (horas trabajadas)
+  if (typeof update.workedHours === 'number' && Number.isFinite(update.workedHours) && update.workedHours > 0) {
+    try {
+      const timeSpentSeconds = Math.max(60, Math.round(update.workedHours * 3600));
+      const authorLabel = update.commentAuthor ? ` (${update.commentAuthor})` : '';
+      await jiraRequest<unknown>(stored, `/rest/api/3/issue/${encodeURIComponent(normalizedKey)}/worklog`, {
+        method: 'POST',
+        body: JSON.stringify({
+          timeSpentSeconds,
+          comment: buildAdfDocument(`Horas registradas vía Agente Movida ERP${authorLabel}: ${update.workedHours} h.`),
+        }),
+      });
+      fieldsUpdated.push('worklog');
+      notes.push(`+${update.workedHours}h registradas`);
+    } catch (err: unknown) {
+      errors.push(`Worklog: ${err instanceof Error ? err.message : 'error desconocido'}`);
+    }
+  }
+
+  // 2. Campos (fecha objetivo y/o estimación original)
+  const hasTargetDate = Boolean(update.targetDate && /^\d{4}-\d{2}-\d{2}$/.test(update.targetDate));
+  const hasEstimate = typeof update.estimateHours === 'number' && Number.isFinite(update.estimateHours) && update.estimateHours > 0;
+
+  if (hasTargetDate || hasEstimate) {
+    const targetFieldId = stored.targetDateFieldId?.trim() || 'duedate';
+    const fieldsPayload: Record<string, unknown> = {};
+    if (hasTargetDate && update.targetDate) {
+      fieldsPayload[targetFieldId] = update.targetDate;
+    }
+    if (hasEstimate && update.estimateHours) {
+      fieldsPayload.timetracking = { originalEstimate: formatJiraDuration(update.estimateHours) };
+    }
+
+    try {
+      await jiraRequest<unknown>(stored, `/rest/api/3/issue/${encodeURIComponent(normalizedKey)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ fields: fieldsPayload }),
+      });
+      if (hasTargetDate) {
+        fieldsUpdated.push('targetDate');
+        notes.push(`fecha objetivo ${update.targetDate}`);
+      }
+      if (hasEstimate) {
+        fieldsUpdated.push('originalEstimate');
+        notes.push(`estimación ${update.estimateHours}h`);
+      }
+    } catch (err: unknown) {
+      // Fallback: if custom targetDate field failed, retry targetDate with standard 'duedate' and estimate separately
+      let fallbackSucceeded = false;
+      if (hasTargetDate && targetFieldId !== 'duedate' && update.targetDate) {
+        try {
+          const fallbackPayload: Record<string, unknown> = { duedate: update.targetDate };
+          if (hasEstimate && update.estimateHours) {
+            fallbackPayload.timetracking = { originalEstimate: formatJiraDuration(update.estimateHours) };
+          }
+          await jiraRequest<unknown>(stored, `/rest/api/3/issue/${encodeURIComponent(normalizedKey)}`, {
+            method: 'PUT',
+            body: JSON.stringify({ fields: fallbackPayload }),
+          });
+          fieldsUpdated.push('targetDate');
+          notes.push(`fecha objetivo ${update.targetDate}`);
+          if (hasEstimate) {
+            fieldsUpdated.push('originalEstimate');
+            notes.push(`estimación ${update.estimateHours}h`);
+          }
+          fallbackSucceeded = true;
+        } catch {
+          // keep original error below
+        }
+      }
+      if (!fallbackSucceeded) {
+        errors.push(`Campos: ${err instanceof Error ? err.message : 'error desconocido'}`);
+      }
+    }
+  }
+
+  // 3. Transición de estado
+  if (update.status && update.status.trim()) {
+    try {
+      const transitionsResponse = await jiraRequest<{ transitions?: JiraTransitionItem[] }>(
+        stored,
+        `/rest/api/3/issue/${encodeURIComponent(normalizedKey)}/transitions`,
+      );
+      const available = transitionsResponse.transitions || [];
+      const matchedTransition = findMatchingTransition(available, update.status);
+      if (matchedTransition) {
+        await jiraRequest<unknown>(stored, `/rest/api/3/issue/${encodeURIComponent(normalizedKey)}/transitions`, {
+          method: 'POST',
+          body: JSON.stringify({ transition: { id: matchedTransition.id } }),
+        });
+        fieldsUpdated.push('status');
+        notes.push(`estado → ${matchedTransition.to?.name || matchedTransition.name}`);
+      } else {
+        errors.push(`Estado "${update.status}" sin transición disponible en Jira`);
+      }
+    } catch (err: unknown) {
+      errors.push(`Transición: ${err instanceof Error ? err.message : 'error desconocido'}`);
+    }
+  }
+
+  // 4. Comentario ADF
+  if (update.comment && update.comment.trim()) {
+    try {
+      const authorHeader = update.commentAuthor
+        ? `[Actualización vía Agente Movida ERP — ${update.commentAuthor}]`
+        : '[Actualización vía Agente Movida ERP]';
+      await jiraRequest<unknown>(stored, `/rest/api/3/issue/${encodeURIComponent(normalizedKey)}/comment`, {
+        method: 'POST',
+        body: JSON.stringify({
+          body: buildAdfDocument(`${authorHeader}\n${update.comment.trim()}`),
+        }),
+      });
+      fieldsUpdated.push('comment');
+      notes.push('comentario registrado');
+    } catch (err: unknown) {
+      errors.push(`Comentario: ${err instanceof Error ? err.message : 'error desconocido'}`);
+    }
+  }
+
+  return {
+    key: normalizedKey,
+    applied: fieldsUpdated.length > 0,
+    fieldsUpdated,
+    summary: notes.length
+      ? notes.join(' · ')
+      : errors.length
+        ? 'No se pudieron aplicar cambios en Jira.'
+        : 'Sin cambios pendientes para Jira.',
+    error: errors.length ? errors.join(' | ') : undefined,
+  };
+}
+
+/**
+ * Re-consulta en Jira únicamente los tickets indicados y actualiza el reporte en caché
+ * recalculando métricas y advertencias sin tener que re-sincronizar todo el proyecto.
+ */
+export async function refreshLexLatinReportIssues(
+  report: LexLatinReportData,
+  issueKeys: string[],
+): Promise<LexLatinReportData> {
+  const validKeys = Array.from(
+    new Set(issueKeys.map((k) => k.trim().toUpperCase()).filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k))),
+  );
+  if (!validKeys.length) return report;
+
+  const config = await getStoredJiraLexLatinConfig();
+  if (!config) return report;
+
+  const customFields = [effectiveTimeWorkedFieldId(config), config.targetDateFieldId, config.impactFieldId].filter(Boolean);
+  const requestedFields = [
+    'summary', 'issuetype', 'status', 'resolution', 'priority', 'assignee', 'reporter',
+    'created', 'updated', 'resolutiondate', 'duedate', 'timetracking', 'timespent', 'issuelinks',
+    'subtasks', 'parent',
+    ...customFields,
+  ];
+
+  const jql = `key in (${validKeys.join(',')})`;
+  const rawIssues = await searchAllIssues(config, jql, requestedFields);
+  if (!rawIssues.length) return report;
+
+  const mapped = rawIssues.map((issue) => mapIssue(config, issue));
+  const enrichedFresh = await addMonthlyWorklogHours(config, mapped, report.startDate, report.endDate);
+  const freshByKey = new Map(enrichedFresh.map((issue) => [issue.key, issue]));
+
+  const updatedIssues = report.issues
+    .map((issue) => freshByKey.get(issue.key) || issue)
+    .filter((issue) => !isCancelledOrDuplicate(issue));
+
+  for (const fresh of enrichedFresh) {
+    if (!isCancelledOrDuplicate(fresh) && !updatedIssues.some((item) => item.key === fresh.key)) {
+      updatedIssues.unshift(fresh);
+    }
+  }
+
+  const endDate = report.endDate;
+  const startDate = report.startDate;
+  const updatedBacklog = updatedIssues.filter((issue) => {
+    const createdKey = dateKeyInReportTimeZone(issue.createdAt);
+    const resolvedKey = issue.resolvedAt ? dateKeyInReportTimeZone(issue.resolvedAt) : null;
+    return Boolean(createdKey && createdKey < endDate && (!resolvedKey || resolvedKey >= endDate));
+  });
+
+  const resolved = updatedIssues.filter((issue) => dateInPeriod(issue.resolvedAt, startDate, endDate));
+  const resolutionHours = resolved.map((issue) => issue.resolutionHours).filter((hours): hours is number => hours !== null);
+  const missingWorkedTime = resolved.filter((issue) => issue.timeWorkedCumulativeHours <= 0).length;
+  const backlogWithoutEstimate = updatedBacklog.filter((issue) => !issue.targetDate && !issue.originalEstimateHours).length;
+  const endDayMs = Date.parse(`${endDate}T00:00:00Z`);
+  const olderThan30Days = updatedBacklog.filter((issue) => {
+    const createdKey = dateKeyInReportTimeZone(issue.createdAt);
+    return createdKey ? (endDayMs - Date.parse(`${createdKey}T00:00:00Z`)) / 86_400_000 > 30 : false;
+  }).length;
+
+  const workedHours = Number(updatedIssues.reduce((sum, issue) => sum + issue.timeWorkedHours, 0).toFixed(2));
+  const ticketsWithWorkedHours = updatedIssues.filter((issue) => issue.timeWorkedHours > 0).length;
+
+  const qualityWarnings: string[] = [];
+  if (missingWorkedTime) qualityWarnings.push(`${missingWorkedTime} caso(s) resuelto(s) no tienen tiempo trabajado.`);
+  if (backlogWithoutEstimate) qualityWarnings.push(`${backlogWithoutEstimate} caso(s) del backlog no tienen horas estimadas ni fecha objetivo.`);
+  if (olderThan30Days) qualityWarnings.push(`${olderThan30Days} caso(s) del backlog tienen más de 30 días de antigüedad.`);
+
+  return enrichReportWithSubtasks({
+    ...report,
+    generatedAt: new Date().toISOString(),
+    issues: updatedIssues,
+    backlog: updatedBacklog,
+    qualityWarnings,
+    metrics: {
+      ...report.metrics,
+      resolved: resolved.length,
+      backlog: updatedBacklog.length,
+      workedHours,
+      workedHoursCumulative: Number(updatedIssues.reduce((sum, issue) => sum + issue.timeWorkedCumulativeHours, 0).toFixed(2)),
+      ticketsWithWorkedHours,
+      averageWorkedHoursPerTicket: ticketsWithWorkedHours
+        ? Number((workedHours / ticketsWithWorkedHours).toFixed(2))
+        : 0,
+      averageResolutionHours: resolutionHours.length
+        ? Number((resolutionHours.reduce((sum, hours) => sum + hours, 0) / resolutionHours.length).toFixed(2))
+        : 0,
+      medianResolutionHours: Number(median(resolutionHours).toFixed(2)),
+      missingWorkedTime,
+      backlogWithoutEstimate,
+      olderThan30Days,
+    },
+  });
 }

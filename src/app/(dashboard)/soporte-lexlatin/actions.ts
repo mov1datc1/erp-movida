@@ -1,19 +1,25 @@
 'use server';
 
-import { buildLexLatinMonthlyReport } from '@/lib/jiraClient';
+import { buildLexLatinMonthlyReport, getStoredJiraLexLatinConfig } from '@/lib/jiraClient';
 import { hasPermission, isSuperAdmin } from '@/lib/rbac';
 import { prisma } from '@/lib/prisma';
 import { createClient } from '@/utils/supabase/server';
-import { getStoredJiraLexLatinConfig } from '@/lib/jiraClient';
-import { 
-  getLatestLexLatinReportSnapshot, 
-  getLexLatinAgentRequests, 
-  pollLexLatinEmailReplies, 
-  saveLexLatinReportSnapshot, 
-  sendLexLatinValidationEmail,
+import {
+  getLatestLexLatinReportSnapshot,
+  getLexLatinAgentRequests,
+  getLexLatinTeamMembers,
+  getLexLatinTicketOverrides,
+  pollLexLatinEmailReplies,
+  removeLexLatinTicketOverride,
+  saveLexLatinReportSnapshot,
   sendLexLatinDeliveryApprovalEmail,
   sendLexLatinFinalDeliveryEmail,
+  sendLexLatinTargetedFollowUp,
+  sendLexLatinValidationEmail,
+  upsertLexLatinTicketOverride,
 } from '@/lib/lexLatinAgent';
+import type { LexLatinAreaType, StrategicAgreementType } from '@/lib/lexLatinClassification';
+import type { SendLexLatinFollowUpInput } from '@/types/lexLatinAgent';
 
 async function requireLexLatinAccess(action: 'ver' | 'editar' = 'ver') {
   const supabase = await createClient();
@@ -47,6 +53,70 @@ export async function loadCachedLexLatinReport() {
   }
 }
 
+export async function loadLexLatinTeamMembers() {
+  try {
+    await requireLexLatinAccess();
+    return { success: true, data: await getLexLatinTeamMembers() };
+  } catch (error: unknown) {
+    console.error('[LexLatin agent] Failed loading team members:', error);
+    return { success: false, error: error instanceof Error ? error.message : 'No fue posible cargar el directorio del equipo.' };
+  }
+}
+
+export async function loadLexLatinTicketOverrides() {
+  try {
+    await requireLexLatinAccess();
+    return { success: true, data: await getLexLatinTicketOverrides() };
+  } catch (error: unknown) {
+    console.error('[LexLatin classification] Failed loading overrides:', error);
+    return { success: false, error: error instanceof Error ? error.message : 'No fue posible cargar las clasificaciones manuales.' };
+  }
+}
+
+export async function saveLexLatinTicketOverride(input: {
+  issueKey: string;
+  strategicType: StrategicAgreementType;
+  area?: LexLatinAreaType;
+  customNote?: string;
+}) {
+  try {
+    const profile = await requireLexLatinAccess('editar');
+    const data = await upsertLexLatinTicketOverride({
+      issueKey: input.issueKey,
+      strategicType: input.strategicType,
+      area: input.area,
+      customNote: input.customNote,
+      updatedBy: profile?.nombre || profile?.email || undefined,
+    });
+    return { success: true, data };
+  } catch (error: unknown) {
+    console.error('[LexLatin classification] Failed saving override:', error);
+    return { success: false, error: error instanceof Error ? error.message : 'No fue posible guardar la clasificación del ticket.' };
+  }
+}
+
+export async function deleteLexLatinTicketOverride(issueKey: string) {
+  try {
+    await requireLexLatinAccess('editar');
+    const data = await removeLexLatinTicketOverride(issueKey);
+    return { success: true, data };
+  } catch (error: unknown) {
+    console.error('[LexLatin classification] Failed deleting override:', error);
+    return { success: false, error: error instanceof Error ? error.message : 'No fue posible restablecer la clasificación del ticket.' };
+  }
+}
+
+export async function sendLexLatinTeamFollowUp(input: SendLexLatinFollowUpInput) {
+  try {
+    await requireLexLatinAccess('editar');
+    const data = await sendLexLatinTargetedFollowUp(input);
+    return { success: true, data };
+  } catch (error: unknown) {
+    console.error('[LexLatin agent] Targeted team follow-up failed:', error);
+    return { success: false, error: error instanceof Error ? error.message : 'No fue posible enviar el correo de seguimiento.' };
+  }
+}
+
 export async function sendLexLatinValidation(period: string, mode: 'TEST' | 'LIVE' = 'LIVE') {
   try {
     await requireLexLatinAccess('editar');
@@ -71,11 +141,10 @@ export async function sendLexLatinDeliveryApproval(period: string) {
     const config = await getStoredJiraLexLatinConfig();
     if (!config?.approverDeliveryEmail) throw new Error('Configura el correo del aprobador de entrega (Jonathan).');
     const report = await buildLexLatinMonthlyReport(period);
-    
-    // Buscar si existe respuesta operativa previa de Edgar
+
     const requests = await getLexLatinAgentRequests();
     const operationalReq = requests.find((r) => r.period === period && (r.status === 'RESPONDED' || r.type === 'OPERATIONS_VALIDATION'));
-    
+
     const data = await sendLexLatinDeliveryApprovalEmail(report, config.approverDeliveryEmail, operationalReq?.responseText);
     return { success: true, data };
   } catch (error: unknown) {
@@ -102,8 +171,7 @@ export async function checkLexLatinValidationReplies() {
   try {
     await requireLexLatinAccess('editar');
     const config = await getStoredJiraLexLatinConfig();
-    if (!config?.approverOperationsEmail) throw new Error('Configura el correo del aprobador operativo.');
-    const result = await pollLexLatinEmailReplies(config.approverOperationsEmail);
+    const result = await pollLexLatinEmailReplies(config?.approverOperationsEmail);
     return { success: true, data: result };
   } catch (error: unknown) {
     console.error('[LexLatin agent] Reply polling failed:', error);

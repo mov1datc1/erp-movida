@@ -117,3 +117,20 @@ export interface LexLatinReportData {
   backlog: JiraIssueSnapshot[];
   qualityWarnings: string[];
 }
+
+export interface JiraIssueFollowUpUpdate {
+  workedHours?: number;
+  estimateHours?: number;
+  targetDate?: string;
+  status?: string;
+  comment?: string;
+  commentAuthor?: string;
+}
+
+export interface JiraIssueWriteBackResult {
+  key: string;
+  applied: boolean;
+  fieldsUpdated: string[];
+  summary: string;
+  error?: string;
+}
