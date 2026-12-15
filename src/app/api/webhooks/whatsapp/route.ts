@@ -43,6 +43,15 @@ async function downloadMetaMedia(mediaId: string, token: string): Promise<{ base
   return { base64, mimeType };
 }
 
+function normalizeRecipientForMeta(waId: string): string {
+  const digits = waId.replace(/[^0-9]/g, '');
+  // México: Meta entrega webhooks con prefijo 521 + 10 dígitos, pero la lista de envío usa 52 + 10 dígitos
+  if (digits.startsWith('521') && digits.length === 13) {
+    return `52${digits.slice(3)}`;
+  }
+  return digits;
+}
+
 async function sendWhatsAppReply(params: {
   phoneNumberId?: string;
   token?: string;
@@ -51,28 +60,33 @@ async function sendWhatsAppReply(params: {
 }): Promise<void> {
   if (!params.phoneNumberId || !params.token || !params.to) return;
 
-  try {
-    const res = await fetch(`https://graph.facebook.com/${GRAPH_API_VERSION}/${params.phoneNumberId}/messages`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to: params.to,
-        type: 'text',
-        text: { body: params.body },
-      }),
-    });
+  const primaryTo = normalizeRecipientForMeta(params.to);
+  const candidates = primaryTo !== params.to ? [primaryTo, params.to] : [primaryTo];
 
-    if (!res.ok) {
+  for (const target of candidates) {
+    try {
+      const res = await fetch(`https://graph.facebook.com/${GRAPH_API_VERSION}/${params.phoneNumberId}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${params.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: target,
+          type: 'text',
+          text: { body: params.body },
+        }),
+      });
+
+      if (res.ok) return;
+
       const errText = await res.text();
-      console.warn('[WHATSAPP WEBHOOK] No se pudo enviar confirmación por WhatsApp:', res.status, errText);
+      console.warn('[WHATSAPP WEBHOOK] Intento de respuesta falló para', target, res.status, errText);
+    } catch (err) {
+      console.warn('[WHATSAPP WEBHOOK] Error enviando respuesta por WhatsApp:', err);
     }
-  } catch (err) {
-    console.warn('[WHATSAPP WEBHOOK] Error enviando respuesta por WhatsApp:', err);
   }
 }
 
