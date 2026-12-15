@@ -45,6 +45,7 @@ export interface ComprobanteGastoView {
   resumen_ejecutivo: string;
   estado: EstadoComprobanteGasto;
   confianza: number;
+  waMessageId?: string;
   
   // Conciliación
   cuenta_por_pagar_id?: string;
@@ -67,6 +68,7 @@ export interface GastosBuzonStore {
     phoneNumberId?: string;
     wabaId?: string;
     numeroTecnico?: string;
+    accessToken?: string;
     activo: boolean;
   };
 }

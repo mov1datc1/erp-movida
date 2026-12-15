@@ -138,30 +138,47 @@ export async function saveGastosStore(store: GastosBuzonStore): Promise<void> {
   });
 }
 
+function getTodayMexicoDate(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const y = parts.find(p => p.type === 'year')?.value;
+  const m = parts.find(p => p.type === 'month')?.value;
+  const d = parts.find(p => p.type === 'day')?.value;
+  return y && m && d ? `${y}-${m}-${d}` : new Date().toISOString().split('T')[0];
+}
+
 /**
  * Prompt de visión multimodal para extraer datos de comprobantes financieros
  */
-const SYSTEM_PROMPT_VISION = `Eres el Agente Experto de Finanzas, Gastos y Conciliación Bancaria de Movida TCI (A20).
-Tu tarea es examinar imágenes de comprobantes bancarios, capturas de pantalla de chats de WhatsApp (como transferencias Zelle, SPEI, BBVA, Wells Fargo, Bank of America, Binance/USDT, cheques o depósitos), o fotos de facturas y notas de gasto.
+function buildSystemPromptVision(): string {
+  const today = getTodayMexicoDate();
+  return `Eres el Agente Experto de Finanzas, Gastos y Conciliación Bancaria de Movida TCI (A20).
+Tu tarea es examinar imágenes o documentos PDF de comprobantes bancarios, capturas de pantalla de chats de WhatsApp (como transferencias Zelle, SPEI, BBVA, Wells Fargo, Bank of America, Binance/USDT, cheques o depósitos), o fotos de facturas y notas de gasto.
+La fecha de hoy (Ciudad de México) es ${today}.
 
 INSTRUCCIONES CLAVE:
 1. Si en la imagen se observa un chat de WhatsApp con uno o más comprobantes de pago consecutivos (por ejemplo, Zelle de $1,500 y Zelle de $2,000 en la misma conversación), extrae un elemento individual para CADA comprobante detectado.
-2. Extrae con precisión milimétrica los siguientes campos:
+2. Si el archivo NO contiene ningún movimiento financiero o comprobante reconocible, responde {"comprobantes": []}.
+3. Extrae con precisión milimétrica los siguientes campos:
    - "tipo": "EGRESO" si es dinero enviado/gastado, o "INGRESO" si es cobro/pago recibido.
    - "monto": número limpio flotante (ej: 1500, 2000.50).
-   - "moneda": "USD", "MXN", "EUR", "USDT", etc.
-   - "fecha": formato YYYY-MM-DD. Si no tiene año explícito y dice hoy/octubre, asume 2026-10-30 o la fecha indicada.
+   - "moneda": "USD", "MXN", "EUR", "USDT", etc. (si dice pesos o es SPEI/BBVA/Banorte/Santander MX sin indicar USD, usa "MXN"; si es Zelle/Wells Fargo/BofA, usa "USD").
+   - "fecha": formato YYYY-MM-DD. Si dice "hoy" o no tiene año explícito, usa la fecha de hoy (${today}) o el año actual.
    - "hora": hora legible (ej. "12:35 p.m.").
    - "destinatario": a quién se le pagó (ej. "Jonathan Palacios").
    - "titular_enrolado": nombre formal o enrolamiento (ej. "JONATHAN PALACIOS PINANGO").
-   - "pagador_o_remitente": quien ejecutó o mandó el pago (ej. "Ricardo Zerpa", "Ricardo Zerpa Cdmx").
-   - "medio_pago": "Zelle", "SPEI", "Transferencia ACH", "Binance Pay", "Efectivo", etc.
-   - "banco": banco emisor o plataforma (Wells Fargo, BofA, Banorte, BBVA, etc.).
+   - "pagador_o_remitente": quien ejecutó o mandó el pago (ej. "Ricardo Zerpa", "Movida TCI").
+   - "medio_pago": "Zelle", "SPEI", "Transferencia ACH", "Tarjeta", "Binance Pay", "Efectivo", etc.
+   - "banco": banco emisor o plataforma (Wells Fargo, BofA, Banorte, BBVA, Santander, etc.).
    - "referencia": folio de confirmación (ej. "WFCT22TF7DS8"). Si no se ve claramente, genera una referencia representativa con el medio y fecha.
    - "nota_whatsapp": texto o mensaje que acompaña la captura en el chat (ej. "Pago Joel..", "Pago a Dep...").
    - "resumen_ejecutivo": una frase ejecutiva en español sintetizando el movimiento.
    - "proveedor_sugerido": nombre sugerido para vincular en el catálogo de proveedores.
-   - "proyecto_sugerido": deduce el proyecto por la nota y el destinatario (ej. "Deproinf", "Joel / Aztama", "Movida Interno").
+   - "proyecto_sugerido": deduce el proyecto por la nota y el destinatario (ej. "Deproinf", "LexLatin", "Movida Interno").
    - "categoria_sugerida": ej. "Desarrollo y Programación", "Infraestructura Cloud", "Operativo", "Nómina".
    - "confianza": de 0.0 a 1.0 según la claridad visual del comprobante.
 
@@ -172,7 +189,7 @@ DEBES RESPONDER EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO CON ESTA ESTRUCTURA:
       "tipo": "EGRESO",
       "monto": 1500,
       "moneda": "USD",
-      "fecha": "2026-10-30",
+      "fecha": "${today}",
       "hora": "12:35 p.m.",
       "destinatario": "Jonathan Palacios",
       "titular_enrolado": "JONATHAN PALACIOS PINANGO",
@@ -189,6 +206,7 @@ DEBES RESPONDER EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO CON ESTA ESTRUCTURA:
     }
   ]
 }`;
+}
 
 /**
  * Analiza una imagen en base64 con OpenAI GPT-4o-mini Vision
@@ -220,7 +238,7 @@ export async function analizarComprobanteConVision(params: {
     response_format: { type: 'json_object' },
     temperature: 0.1,
     messages: [
-      { role: 'system', content: SYSTEM_PROMPT_VISION },
+      { role: 'system', content: buildSystemPromptVision() },
       {
         role: 'user',
         content: [
@@ -241,10 +259,126 @@ export async function analizarComprobanteConVision(params: {
   try {
     const parsed = JSON.parse(rawJson);
     const items: ExtraccionComprobante[] = parsed.comprobantes || (parsed.tipo ? [parsed] : []);
-    return items;
+    return items.filter(i => Number(i.monto) > 0);
   } catch (err) {
     console.error('Error parseando JSON de Vision:', err, rawJson);
     throw new Error('No se pudo estructurar el comprobante desde la respuesta visual.');
+  }
+}
+
+/**
+ * Analiza un documento PDF (comprobante/factura) en base64 con GPT-4o-mini
+ */
+export async function analizarDocumentoComprobante(params: {
+  fileBase64: string;
+  mimeType: string;
+  filename?: string;
+  notaContexto?: string;
+  remitente?: string;
+  chatNombre?: string;
+}): Promise<ExtraccionComprobante[]> {
+  if (params.mimeType.startsWith('image/')) {
+    return analizarComprobanteConVision({
+      imageBase64: params.fileBase64,
+      mimeType: params.mimeType,
+      notaContexto: params.notaContexto,
+      remitente: params.remitente,
+      chatNombre: params.chatNombre,
+    });
+  }
+
+  const { client } = await getOpenAIClient();
+  const dataUrl = params.fileBase64.startsWith('data:')
+    ? params.fileBase64
+    : `data:${params.mimeType};base64,${params.fileBase64}`;
+
+  let userPrompt = 'Analiza este documento PDF (comprobante de transferencia, recibo o factura) y extrae los movimientos financieros en JSON.';
+  if (params.notaContexto || params.remitente || params.filename) {
+    userPrompt += `\nContexto adicional:\n`;
+    if (params.filename) userPrompt += `- Archivo: ${params.filename}\n`;
+    if (params.remitente) userPrompt += `- Remitente: ${params.remitente}\n`;
+    if (params.notaContexto) userPrompt += `- Nota: "${params.notaContexto}"\n`;
+  }
+
+  const response = await client.chat.completions.create({
+    model: 'gpt-4o-mini',
+    response_format: { type: 'json_object' },
+    temperature: 0.1,
+    messages: [
+      { role: 'system', content: buildSystemPromptVision() },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: userPrompt },
+          {
+            type: 'file',
+            file: {
+              filename: params.filename || 'comprobante.pdf',
+              file_data: dataUrl,
+            },
+          } as unknown as { type: 'text'; text: string },
+        ],
+      },
+    ],
+  });
+
+  const rawJson = response.choices[0]?.message?.content || '{}';
+  try {
+    const parsed = JSON.parse(rawJson);
+    const items: ExtraccionComprobante[] = parsed.comprobantes || (parsed.tipo ? [parsed] : []);
+    return items.filter(i => Number(i.monto) > 0);
+  } catch (err) {
+    console.error('Error parseando JSON de PDF:', err, rawJson);
+    throw new Error('No se pudo estructurar el comprobante desde el PDF.');
+  }
+}
+
+/**
+ * Analiza un mensaje de texto de WhatsApp para detectar reportes de gastos o ingresos
+ */
+export async function analizarTextoComprobante(params: {
+  texto: string;
+  remitente?: string;
+  chatNombre?: string;
+}): Promise<ExtraccionComprobante[]> {
+  const clean = params.texto.trim();
+  if (clean.length < 4 || !/\d/.test(clean)) {
+    return [];
+  }
+
+  const { client } = await getOpenAIClient();
+  const today = getTodayMexicoDate();
+
+  const response = await client.chat.completions.create({
+    model: 'gpt-4o-mini',
+    response_format: { type: 'json_object' },
+    temperature: 0.1,
+    messages: [
+      {
+        role: 'system',
+        content: `${buildSystemPromptVision()}
+
+REGLA ADICIONAL PARA MENSAJES DE TEXTO:
+- Solo devuelve elementos en "comprobantes" si el mensaje reporta claramente un pago, gasto, transferencia, depósito o ingreso con un monto numérico concreto.
+- Si es un saludo, duda, comentario suelto o no tiene un monto financiero real, responde {"comprobantes": []}.
+- Si no especifica fecha, usa "${today}".
+- Guarda el mensaje original en "nota_whatsapp".`,
+      },
+      {
+        role: 'user',
+        content: `Remitente: ${params.remitente || 'Usuario WhatsApp'}\nChat: ${params.chatNombre || 'WhatsApp Buzón Movida'}\nMensaje: "${clean}"`,
+      },
+    ],
+  });
+
+  const rawJson = response.choices[0]?.message?.content || '{}';
+  try {
+    const parsed = JSON.parse(rawJson);
+    const items: ExtraccionComprobante[] = parsed.comprobantes || [];
+    return items.filter(i => Number(i.monto) > 0);
+  } catch (err) {
+    console.error('Error parseando JSON de texto WhatsApp:', err, rawJson);
+    return [];
   }
 }
 
@@ -256,9 +390,16 @@ export async function registrarComprobantesExtraidos(params: {
   imagenUrl?: string;
   chatNombre?: string;
   remitente?: string;
+  waMessageId?: string;
 }): Promise<ComprobanteGastoView[]> {
   const store = await getGastosStore();
-  const anioMes = new Date().toISOString().slice(0, 7).replace('-', '');
+
+  // Idempotencia: evitar duplicados si Meta reintenta el mismo webhook
+  if (params.waMessageId && store.comprobantes.some(c => c.waMessageId === params.waMessageId)) {
+    return [];
+  }
+
+  const anioMes = getTodayMexicoDate().slice(0, 7).replace('-', '');
   
   const nuevos: ComprobanteGastoView[] = [];
 
@@ -276,7 +417,7 @@ export async function registrarComprobantesExtraidos(params: {
       monto: Number(ext.monto) || 0,
       moneda: ext.moneda || 'USD',
       monto_usd: ext.moneda === 'USD' ? Number(ext.monto) : undefined,
-      fecha: ext.fecha || new Date().toISOString().split('T')[0],
+      fecha: ext.fecha || getTodayMexicoDate(),
       hora: ext.hora || undefined,
       destinatario: ext.destinatario || 'Desconocido',
       titular_enrolado: ext.titular_enrolado,
@@ -291,6 +432,7 @@ export async function registrarComprobantesExtraidos(params: {
       resumen_ejecutivo: ext.resumen_ejecutivo || `${ext.tipo === 'EGRESO' ? 'Pago' : 'Cobro'} de $${ext.monto} ${ext.moneda} a ${ext.destinatario}`,
       estado: 'PENDIENTE',
       confianza: ext.confianza || 0.9,
+      waMessageId: params.waMessageId,
       proveedor_nombre: ext.proveedor_sugerido,
       proyecto_nombre: ext.proyecto_sugerido,
       creadoEn: new Date().toISOString(),
