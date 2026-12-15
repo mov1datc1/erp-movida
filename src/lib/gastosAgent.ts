@@ -77,8 +77,8 @@ export async function getGastosStore(): Promise<GastosBuzonStore> {
       webhookConfig: {
         verifyToken: 'movida_wh_token_2026',
         numeroTecnico: '+52 33 2164 8232',
-        phoneNumberId: '1433962056464200',
-        wabaId: '1119963000909850',
+        phoneNumberId: '1569795459548952',
+        wabaId: '2100935273942617',
         activo: true,
       },
     };
@@ -108,14 +108,14 @@ export async function getGastosStore(): Promise<GastosBuzonStore> {
     store.webhookConfig = {
       verifyToken: 'movida_wh_token_2026',
       numeroTecnico: '+52 33 2164 8232',
-      phoneNumberId: '1433962056464200',
-      wabaId: '1119963000909850',
+      phoneNumberId: '1569795459548952',
+      wabaId: '2100935273942617',
       activo: true,
     };
   } else {
     if (!store.webhookConfig.numeroTecnico) store.webhookConfig.numeroTecnico = '+52 33 2164 8232';
-    if (!store.webhookConfig.phoneNumberId) store.webhookConfig.phoneNumberId = '1433962056464200';
-    if (!store.webhookConfig.wabaId) store.webhookConfig.wabaId = '1119963000909850';
+    if (!store.webhookConfig.phoneNumberId) store.webhookConfig.phoneNumberId = '1569795459548952';
+    if (!store.webhookConfig.wabaId) store.webhookConfig.wabaId = '2100935273942617';
   }
   return store;
 }
@@ -392,60 +392,85 @@ export async function registrarComprobantesExtraidos(params: {
   remitente?: string;
   waMessageId?: string;
 }): Promise<ComprobanteGastoView[]> {
-  const store = await getGastosStore();
+  // Asegurar que la fila exista antes de bloquearla en transacción
+  await getGastosStore();
 
-  // Idempotencia: evitar duplicados si Meta reintenta el mismo webhook
-  if (params.waMessageId && store.comprobantes.some(c => c.waMessageId === params.waMessageId)) {
-    return [];
-  }
+  return await prisma.$transaction(async (tx) => {
+    // Bloqueo a nivel de fila (FOR UPDATE) para evitar pérdidas si llegan múltiples fotos simultáneas por WhatsApp
+    const rows = await tx.$queryRaw<Array<{ id: string; config: unknown }>>`
+      SELECT id, config FROM "Integracion" WHERE proveedor = ${INTEGRACION_PROVEEDOR} FOR UPDATE
+    `;
 
-  const anioMes = getTodayMexicoDate().slice(0, 7).replace('-', '');
-  
-  const nuevos: ComprobanteGastoView[] = [];
+    const rawConfig = rows[0]?.config;
+    const store: GastosBuzonStore =
+      rawConfig && typeof rawConfig === 'object' && !Array.isArray(rawConfig)
+        ? (rawConfig as unknown as GastosBuzonStore)
+        : { comprobantes: [] };
 
-  for (let i = 0; i < params.extracciones.length; i++) {
-    const ext = params.extracciones[i];
-    const indexSeq = store.comprobantes.length + i + 1;
-    const seqStr = String(indexSeq).padStart(3, '0');
-    const folio = `GST-${anioMes}-${seqStr}`;
-    const id = `gst-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    if (!Array.isArray(store.comprobantes)) {
+      store.comprobantes = [];
+    }
 
-    const item: ComprobanteGastoView = {
-      id,
-      folio,
-      tipo: ext.tipo || 'EGRESO',
-      monto: Number(ext.monto) || 0,
-      moneda: ext.moneda || 'USD',
-      monto_usd: ext.moneda === 'USD' ? Number(ext.monto) : undefined,
-      fecha: ext.fecha || getTodayMexicoDate(),
-      hora: ext.hora || undefined,
-      destinatario: ext.destinatario || 'Desconocido',
-      titular_enrolado: ext.titular_enrolado,
-      pagador: ext.pagador_o_remitente || params.remitente || 'Movida TCI',
-      medio_pago: ext.medio_pago || 'Transferencia',
-      banco: ext.banco,
-      referencia: ext.referencia || `${ext.medio_pago || 'PAGO'}-${folio}`,
-      nota_whatsapp: ext.nota_whatsapp,
-      remitente_chat: params.remitente,
-      chat_origen: params.chatNombre || 'WhatsApp Buzón',
-      imagen_url: params.imagenUrl,
-      resumen_ejecutivo: ext.resumen_ejecutivo || `${ext.tipo === 'EGRESO' ? 'Pago' : 'Cobro'} de $${ext.monto} ${ext.moneda} a ${ext.destinatario}`,
-      estado: 'PENDIENTE',
-      confianza: ext.confianza || 0.9,
-      waMessageId: params.waMessageId,
-      proveedor_nombre: ext.proveedor_sugerido,
-      proyecto_nombre: ext.proyecto_sugerido,
-      creadoEn: new Date().toISOString(),
-    };
+    // Idempotencia: evitar duplicados si Meta reintenta el mismo webhook
+    if (params.waMessageId && store.comprobantes.some((c) => c.waMessageId === params.waMessageId)) {
+      return [];
+    }
 
-    nuevos.push(item);
-  }
+    const anioMes = getTodayMexicoDate().slice(0, 7).replace('-', '');
+    const nuevos: ComprobanteGastoView[] = [];
 
-  // Insertar al inicio de la lista
-  store.comprobantes = [...nuevos, ...store.comprobantes];
-  await saveGastosStore(store);
+    for (let i = 0; i < params.extracciones.length; i++) {
+      const ext = params.extracciones[i];
+      const indexSeq = store.comprobantes.length + i + 1;
+      const seqStr = String(indexSeq).padStart(3, '0');
+      const folio = `GST-${anioMes}-${seqStr}`;
+      const id = `gst-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
-  return nuevos;
+      const item: ComprobanteGastoView = {
+        id,
+        folio,
+        tipo: ext.tipo || 'EGRESO',
+        monto: Number(ext.monto) || 0,
+        moneda: ext.moneda || 'USD',
+        monto_usd: ext.moneda === 'USD' ? Number(ext.monto) : undefined,
+        fecha: ext.fecha || getTodayMexicoDate(),
+        hora: ext.hora || undefined,
+        destinatario: ext.destinatario || 'Desconocido',
+        titular_enrolado: ext.titular_enrolado,
+        pagador: ext.pagador_o_remitente || params.remitente || 'Movida TCI',
+        medio_pago: ext.medio_pago || 'Transferencia',
+        banco: ext.banco,
+        referencia: ext.referencia || `${ext.medio_pago || 'PAGO'}-${folio}`,
+        nota_whatsapp: ext.nota_whatsapp,
+        remitente_chat: params.remitente,
+        chat_origen: params.chatNombre || 'WhatsApp Buzón',
+        imagen_url: params.imagenUrl,
+        resumen_ejecutivo:
+          ext.resumen_ejecutivo ||
+          `${ext.tipo === 'EGRESO' ? 'Pago' : 'Cobro'} de $${ext.monto} ${ext.moneda} a ${ext.destinatario}`,
+        estado: 'PENDIENTE',
+        confianza: ext.confianza || 0.9,
+        waMessageId: params.waMessageId,
+        proveedor_nombre: ext.proveedor_sugerido,
+        proyecto_nombre: ext.proyecto_sugerido,
+        creadoEn: new Date().toISOString(),
+      };
+
+      nuevos.push(item);
+    }
+
+    // Insertar al inicio de la lista de forma atómica bajo lock
+    store.comprobantes = [...nuevos, ...store.comprobantes];
+    await tx.integracion.update({
+      where: { proveedor: INTEGRACION_PROVEEDOR },
+      data: {
+        config: store as any,
+        activa: true,
+      },
+    });
+
+    return nuevos;
+  }, { timeout: 15000 });
 }
 
 /**
