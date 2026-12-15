@@ -61,11 +61,13 @@ export async function conciliarComprobanteAction(params: {
   categoria?: string;
   usuario?: string;
   proyectoId?: string;
-}): Promise<{ success: boolean; message?: string; error?: string }> {
+  fechaReportada?: string;
+  tipoCambio?: number;
+}): Promise<{ success: boolean; message?: string; comprobante?: ComprobanteGastoView; error?: string }> {
   try {
     const res = await conciliarComprobante(params);
     revalidatePath('/contable');
-    return { success: true, message: res.message };
+    return { success: true, message: res.message, comprobante: res.comprobante };
   } catch (error: any) {
     console.error('Error en conciliarComprobanteAction:', error);
     return { success: false, error: error.message || 'Error conciliando comprobante.' };

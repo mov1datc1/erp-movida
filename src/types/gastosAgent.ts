@@ -30,6 +30,8 @@ export interface ComprobanteGastoView {
   monto: number;
   moneda: string;
   monto_usd?: number;
+  tipo_cambio?: number;
+  monto_mxn?: number;
   fecha: string;
   hora?: string;
   destinatario: string;

@@ -83,6 +83,8 @@ export default function AgenteGastosWhatsAppView({
   const [selectedCxpId, setSelectedCxpId] = useState<string>('');
   const [selectedCategoria, setSelectedCategoria] = useState<string>('Honorarios y Desarrollo');
   const [selectedProyectoId, setSelectedProyectoId] = useState<string>('');
+  const [fechaReportada, setFechaReportada] = useState<string>('');
+  const [tipoCambio, setTipoCambio] = useState<string>('20.00');
   const [isReconciling, setIsReconciling] = useState(false);
 
   // Copiado al portapapeles
@@ -189,6 +191,13 @@ export default function AgenteGastosWhatsAppView({
 
   const handleOpenConciliarModal = (comp: ComprobanteGastoView) => {
     setSelectedComprobante(comp);
+    setFechaReportada(comp.fecha || new Date().toISOString().split('T')[0]);
+    try {
+      const savedRate = window.localStorage.getItem('movida_fx_rate_usd');
+      setTipoCambio(comp.tipo_cambio ? String(comp.tipo_cambio) : savedRate || '20.00');
+    } catch {
+      setTipoCambio(comp.tipo_cambio ? String(comp.tipo_cambio) : '20.00');
+    }
     // Intentar pre-seleccionar una CXP si el nombre de proveedor o monto coincide
     const matchingCxp = cuentasPorPagar.find((cxp) => {
       const pendiente = cxp.monto_total - cxp.monto_pagado;
@@ -204,7 +213,7 @@ export default function AgenteGastosWhatsAppView({
       setConciliarModo('CXP');
     } else {
       setSelectedCxpId(cuentasPorPagar[0]?.id || '');
-      setConciliarModo('CXP');
+      setConciliarModo(cuentasPorPagar.length > 0 ? 'CXP' : 'MOVIMIENTO');
     }
 
     if (comp.proyecto_nombre) {
@@ -218,6 +227,24 @@ export default function AgenteGastosWhatsAppView({
   const handleConfirmConciliacion = async () => {
     if (!selectedComprobante) return;
 
+    const isForeign = (selectedComprobante.moneda || 'MXN').toUpperCase() !== 'MXN';
+    const parsedRate = parseFloat(tipoCambio);
+    if (isForeign && (!Number.isFinite(parsedRate) || parsedRate <= 0)) {
+      setStatusMessage({
+        type: 'error',
+        text: `Ingresa una tasa de cambio válida para convertir ${selectedComprobante.moneda} a MXN.`,
+      });
+      return;
+    }
+
+    if (isForeign) {
+      try {
+        window.localStorage.setItem('movida_fx_rate_usd', String(parsedRate));
+      } catch {
+        // ignore
+      }
+    }
+
     setIsReconciling(true);
     try {
       const res = await conciliarComprobanteAction({
@@ -227,6 +254,8 @@ export default function AgenteGastosWhatsAppView({
         categoria: selectedCategoria,
         proyectoId: selectedProyectoId || undefined,
         usuario: 'Jonathan Palacios',
+        fechaReportada: fechaReportada || selectedComprobante.fecha,
+        tipoCambio: isForeign ? parsedRate : undefined,
       });
 
       if (res.success) {
@@ -234,13 +263,16 @@ export default function AgenteGastosWhatsAppView({
           ...prev,
           comprobantes: prev.comprobantes.map((c) =>
             c.id === selectedComprobante.id
-              ? {
+              ? (res.comprobante || {
                   ...c,
+                  fecha: fechaReportada || c.fecha,
+                  tipo_cambio: isForeign ? parsedRate : undefined,
+                  monto_mxn: isForeign ? Number((c.monto * parsedRate).toFixed(2)) : c.monto,
                   estado: 'CONCILIADO',
                   conciliadoEn: new Date().toISOString(),
                   conciliadoPor: 'Jonathan Palacios',
                   cuenta_por_pagar_id: conciliarModo === 'CXP' ? selectedCxpId : undefined,
-                }
+                })
               : c
           ),
         }));
@@ -833,9 +865,13 @@ export default function AgenteGastosWhatsAppView({
                             ? `Conciliado con Cuenta por Pagar ${comp.cuenta_por_pagar_folio}`
                             : 'Registrado en Movimientos Financieros'}
                         </p>
+                        {comp.monto_mxn && comp.tipo_cambio && (
+                          <p className="text-[11px] font-bold text-emerald-800 mt-0.5">
+                            Asentado: ${comp.monto_mxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN (TC {comp.tipo_cambio} · Ref ${comp.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })} {comp.moneda})
+                          </p>
+                        )}
                         <p className="text-[10px] text-emerald-700 mt-0.5">
-                          Autorizado por {comp.conciliadoPor || 'Jonathan Palacios'} ·{' '}
-                          {comp.conciliadoEn ? new Date(comp.conciliadoEn).toLocaleDateString('es-MX') : ''}
+                          Fecha reportada: {comp.fecha} · Autorizado por {comp.conciliadoPor || 'Jonathan Palacios'}
                         </p>
                       </div>
                     )}
@@ -890,9 +926,15 @@ export default function AgenteGastosWhatsAppView({
       )}
 
       {/* Modal de Conciliación en 1 Clic */}
-      {selectedComprobante && (
+      {selectedComprobante && (() => {
+        const isForeign = (selectedComprobante.moneda || 'MXN').toUpperCase() !== 'MXN';
+        const parsedRate = parseFloat(tipoCambio);
+        const validRate = Number.isFinite(parsedRate) && parsedRate > 0;
+        const previewMxn = isForeign && validRate ? Number((selectedComprobante.monto * parsedRate).toFixed(2)) : selectedComprobante.monto;
+
+        return (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-5 animate-in fade-in zoom-in-95 duration-200">
+          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-6 shadow-2xl border border-slate-100 space-y-5 animate-in fade-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <span className="text-xs font-mono font-bold px-2 py-0.5 bg-slate-100 rounded text-slate-600">
@@ -911,7 +953,7 @@ export default function AgenteGastosWhatsAppView({
             {/* Resumen del movimiento */}
             <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-1.5">
               <div className="flex justify-between items-center">
-                <span className="text-xs text-slate-500 font-medium">Monto comprobante:</span>
+                <span className="text-xs text-slate-500 font-medium">Monto original comprobante:</span>
                 <span className="text-lg font-black text-slate-900">
                   ${selectedComprobante.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })}{' '}
                   {selectedComprobante.moneda}
@@ -930,6 +972,60 @@ export default function AgenteGastosWhatsAppView({
               {selectedComprobante.nota_whatsapp && (
                 <div className="text-xs text-indigo-700 bg-indigo-50 p-2 rounded-xl mt-2 font-medium">
                   "{selectedComprobante.nota_whatsapp}"
+                </div>
+              )}
+            </div>
+
+            {/* Corroborar Fecha y Tipo de Cambio (USD -> MXN) */}
+            <div className="bg-blue-50/60 border border-blue-200/80 rounded-2xl p-4 space-y-3">
+              <div className={`grid gap-3 ${isForeign ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#00015c] uppercase tracking-wider mb-1">
+                    Fecha a reportar *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={fechaReportada}
+                    onChange={(e) => setFechaReportada(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-blue-200 rounded-xl text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-[#0070c0]/25 focus:border-[#0070c0] outline-none"
+                  />
+                </div>
+
+                {isForeign && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#00015c] uppercase tracking-wider mb-1">
+                      Tipo de cambio (MXN / {selectedComprobante.moneda}) *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      step="0.0001"
+                      min="0.01"
+                      value={tipoCambio}
+                      onChange={(e) => setTipoCambio(e.target.value)}
+                      placeholder="Ej. 20.15"
+                      className="w-full px-3 py-2 bg-white border border-blue-200 rounded-xl text-xs font-bold font-mono text-slate-900 focus:ring-2 focus:ring-[#0070c0]/25 focus:border-[#0070c0] outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {isForeign && (
+                <div className="flex items-center justify-between pt-2.5 border-t border-blue-200/70">
+                  <div className="text-[11px] text-slate-600">
+                    <span className="block font-semibold text-[#00015c]">Se sumará en pesos (MXN)</span>
+                    <span className="text-[10px] text-slate-500">
+                      Referencia guardada: ${selectedComprobante.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })} {selectedComprobante.moneda}
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-base font-black text-[#0070c0]">
+                      {validRate
+                        ? `$${previewMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN`
+                        : 'Ingresa tasa'}
+                    </span>
+                  </div>
                 </div>
               )}
             </div>
@@ -1049,7 +1145,7 @@ export default function AgenteGastosWhatsAppView({
               <button
                 type="button"
                 onClick={handleConfirmConciliacion}
-                disabled={isReconciling || (conciliarModo === 'CXP' && !selectedCxpId)}
+                disabled={isReconciling || !fechaReportada || (isForeign && !validRate) || (conciliarModo === 'CXP' && !selectedCxpId)}
                 className="flex-1 py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition-all"
               >
                 {isReconciling ? (
@@ -1073,7 +1169,8 @@ export default function AgenteGastosWhatsAppView({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

@@ -458,6 +458,8 @@ export async function conciliarComprobante(params: {
   categoria?: string;
   usuario?: string;
   proyectoId?: string;
+  fechaReportada?: string;
+  tipoCambio?: number;
 }): Promise<{ success: boolean; message: string; comprobante: ComprobanteGastoView }> {
   const store = await getGastosStore();
   const index = store.comprobantes.findIndex(c => c.id === params.comprobanteId);
@@ -466,6 +468,19 @@ export async function conciliarComprobante(params: {
   }
 
   const comp = store.comprobantes[index];
+  const fechaStr = params.fechaReportada?.trim() || comp.fecha || getTodayMexicoDate();
+  const fechaDate = new Date(`${fechaStr}T12:00:00Z`);
+  const isForeignCurrency = (comp.moneda || 'MXN').toUpperCase() !== 'MXN';
+  const rate = isForeignCurrency ? Number(params.tipoCambio) : 1;
+
+  if (isForeignCurrency && (!Number.isFinite(rate) || rate <= 0)) {
+    throw new Error(`Indica un tipo de cambio válido (MXN por ${comp.moneda}) antes de conciliar.`);
+  }
+
+  const montoMxn = isForeignCurrency ? Number((comp.monto * rate).toFixed(2)) : comp.monto;
+  const fxTag = isForeignCurrency
+    ? ` [Ref: $${comp.monto.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${comp.moneda} @ TC ${rate}]`
+    : '';
 
   let cuentaPorPagarFolio: string | undefined;
   let proveedorId: string | undefined;
@@ -485,17 +500,17 @@ export async function conciliarComprobante(params: {
     proveedorId = cxp.proveedor_id;
     proveedorNombre = cxp.proveedor?.nombre;
 
-    const nuevoMontoPagado = (cxp.monto_pagado || 0) + comp.monto;
+    const nuevoMontoPagado = (cxp.monto_pagado || 0) + montoMxn;
     const nuevoEstatus = nuevoMontoPagado >= cxp.monto_total ? 'PAGADA' : 'PAGADA_PARCIALMENTE';
 
     // Crear PagoParcial
     const pagoParcial = await prisma.pagoParcial.create({
       data: {
         cuenta_por_pagar_id: cxp.id,
-        monto: comp.monto,
-        fecha: new Date(comp.fecha ? `${comp.fecha}T12:00:00Z` : Date.now()),
+        monto: montoMxn,
+        fecha: fechaDate,
         metodo_pago: comp.medio_pago || 'Transferencia',
-        referencia: comp.referencia || comp.folio,
+        referencia: `${comp.referencia || comp.folio}${fxTag}`,
       },
     });
 
@@ -508,18 +523,19 @@ export async function conciliarComprobante(params: {
       },
     });
 
-    // Crear MovimientoFinanciero reflejado
+    // Crear MovimientoFinanciero reflejado (en MXN, conservando monto_usd de referencia)
     if (params.crearMovimientoFinanciero !== false) {
       const mov = await prisma.movimientoFinanciero.create({
         data: {
-          fecha: new Date(comp.fecha ? `${comp.fecha}T12:00:00Z` : Date.now()),
-          descripcion: `[Pago ${comp.folio}] ${comp.resumen_ejecutivo} (CXP: ${cxp.folio})`,
-          monto: comp.moneda === 'USD' ? comp.monto * 18.5 : comp.monto,
-          monto_usd: comp.moneda === 'USD' ? comp.monto : null,
+          fecha: fechaDate,
+          descripcion: `[Pago ${comp.folio}] ${comp.resumen_ejecutivo}${fxTag} (CXP: ${cxp.folio})`,
+          monto: montoMxn,
+          monto_usd: isForeignCurrency ? comp.monto : null,
           tipo_flujo: 'OPERATIVO',
           sentido: comp.tipo === 'INGRESO' ? 'INGRESO' : 'EGRESO',
           origen: `${comp.medio_pago} - ${comp.banco || 'Bancos'}`,
-          categoria_egreso: params.categoria || 'Proveedores / Honorarios',
+          categoria_egreso: comp.tipo === 'EGRESO' ? (params.categoria || 'Proveedores / Honorarios') : null,
+          categoria_ingreso: comp.tipo === 'INGRESO' ? (params.categoria || 'Ingresos Operativos') : null,
           proyecto_id: params.proyectoId || cxp.proyecto_id || null,
           es_fiscal: false,
         },
@@ -532,13 +548,13 @@ export async function conciliarComprobante(params: {
       });
     }
   } else {
-    // 2. Conciliar como Movimiento Financiero directo
+    // 2. Conciliar como Movimiento Financiero directo (en MXN + referencia en USD)
     const mov = await prisma.movimientoFinanciero.create({
       data: {
-        fecha: new Date(comp.fecha ? `${comp.fecha}T12:00:00Z` : Date.now()),
-        descripcion: `[Buzón ${comp.folio}] ${comp.resumen_ejecutivo}`,
-        monto: comp.moneda === 'USD' ? comp.monto * 18.5 : comp.monto,
-        monto_usd: comp.moneda === 'USD' ? comp.monto : null,
+        fecha: fechaDate,
+        descripcion: `[Buzón ${comp.folio}] ${comp.resumen_ejecutivo}${fxTag}`,
+        monto: montoMxn,
+        monto_usd: isForeignCurrency ? comp.monto : null,
         tipo_flujo: 'OPERATIVO',
         sentido: comp.tipo === 'INGRESO' ? 'INGRESO' : 'EGRESO',
         origen: `${comp.medio_pago} - ${comp.banco || 'WhatsApp Buzón'}`,
@@ -551,7 +567,13 @@ export async function conciliarComprobante(params: {
     movimientoId = mov.id;
   }
 
-  // Actualizar estado del comprobante
+  // Actualizar estado, fecha confirmada y conversión en el comprobante
+  comp.fecha = fechaStr;
+  comp.monto_mxn = montoMxn;
+  if (isForeignCurrency) {
+    comp.monto_usd = comp.monto;
+    comp.tipo_cambio = rate;
+  }
   comp.estado = 'CONCILIADO';
   comp.conciliadoEn = new Date().toISOString();
   comp.conciliadoPor = params.usuario || 'Jonathan Palacios';
@@ -566,7 +588,9 @@ export async function conciliarComprobante(params: {
 
   return {
     success: true,
-    message: `Comprobante ${comp.folio} conciliado exitosamente.`,
+    message: isForeignCurrency
+      ? `Comprobante ${comp.folio} conciliado: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN (Ref: $${comp.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })} ${comp.moneda} @ TC ${rate}).`
+      : `Comprobante ${comp.folio} conciliado exitosamente por $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`,
     comprobante: comp,
   };
 }
