@@ -6,6 +6,7 @@ import type { SidebarMenuItem, SidebarUserInfo } from './DashboardShell';
 const MODULE_META: Record<string, Omit<SidebarMenuItem, 'id'>> = {
   inicio: { name: 'Inicio', path: '/', group: 'principal' },
   dashboard: { name: 'Dashboard', path: '/dashboard', group: 'principal' },
+  'oficina-virtual': { name: 'Movida HQ', path: '/oficina-virtual', group: 'principal' },
   tareas: { name: 'Tareas', path: '/tareas', group: 'operaciones' },
   recordatorios: { name: 'Recordatorios', path: '/recordatorios', group: 'operaciones' },
   proyectos: { name: 'Proyectos', path: '/proyectos', group: 'operaciones' },

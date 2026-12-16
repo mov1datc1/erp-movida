@@ -682,3 +682,59 @@ enum TipoTransaccionFrecuente {
   CXC
   CXP
 }
+
+// -------------------------------------
+// Movida HQ — Oficina Virtual y Agentes Autónomos
+// -------------------------------------
+model AgentConfig {
+  id                  String    @id @default(uuid())
+  agent_key           String    @unique // 'core' | 'lexlatin' | 'contable' | 'pm' | 'cxc' | 'crm' | 'cxp' | 'factura' | 'devops' | 'asistente'
+  nombre              String
+  rol                 String
+  habilitado          Boolean   @default(true)
+  pausado             Boolean   @default(false)
+  requiere_aprobacion Boolean   @default(true)
+  config_json         Json?
+  ultima_ejecucion    DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+}
+
+model AgentActivityLog {
+  id              String   @id @default(uuid())
+  agent_key       String
+  tipo            String   @default("info") // 'ok' | 'warn' | 'info' | 'error'
+  titulo          String
+  detalle         String?  @db.Text
+  referencia_tipo String?
+  referencia_id   String?
+  ejecutado_por   String?
+  metadata        Json?
+  createdAt       DateTime @default(now())
+
+  @@index([agent_key, createdAt])
+  @@index([createdAt])
+}
+
+model AgentApproval {
+  id           String    @id @default(uuid())
+  agent_key    String
+  tipo_accion  String    // 'ENVIAR_CORREO_COBRANZA' | 'ENVIAR_RECORDATORIO_PM' | 'ENVIAR_CORREO_LEAD' | 'APROBAR_CONTENIDO_MARKETING'
+  titulo       String
+  descripcion  String?   @db.Text
+  monto_label  String?
+  destinatario String?
+  asunto       String?
+  contenido    String?   @db.Text
+  payload      Json?
+  estado       String    @default("PENDIENTE") // 'PENDIENTE' | 'APROBADA' | 'RECHAZADA' | 'EJECUTADA' | 'ERROR'
+  dedup_key    String?   @unique
+  resuelto_por String?
+  resuelto_en  DateTime?
+  resultado    String?   @db.Text
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([estado, createdAt])
+  @@index([agent_key, estado])
+}

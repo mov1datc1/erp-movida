@@ -26,6 +26,7 @@ import {
   X,
   Briefcase,
   ShieldCheck,
+  Bot,
 } from 'lucide-react';
 
 export type SidebarMenuItem = {
@@ -67,6 +68,8 @@ function ModuleIcon({ id, active }: { id: string; active: boolean }) {
       return <LayoutGrid className={cls} aria-hidden="true" />;
     case 'dashboard':
       return <BarChart3 className={cls} aria-hidden="true" />;
+    case 'oficina-virtual':
+      return <Bot className={cls} aria-hidden="true" />;
     case 'tareas':
       return <CheckSquare className={cls} aria-hidden="true" />;
     case 'recordatorios':
@@ -158,6 +161,7 @@ export default function DashboardShell({ menuItems, userInfo, children }: Dashbo
   })).filter((section) => section.items.length > 0);
 
   const configActive = isRouteActive('/configuracion');
+  const isFullBleed = pathname === '/oficina-virtual' || pathname.startsWith('/oficina-virtual/');
 
   return (
     <div className="min-h-screen bg-background flex print:min-h-0 print:block print:bg-white">
@@ -457,12 +461,19 @@ export default function DashboardShell({ menuItems, userInfo, children }: Dashbo
       <main
         id="main-content"
         tabIndex={-1}
-        className={`flex-1 min-w-0 pt-20 lg:pt-8 px-4 sm:px-6 lg:px-8 pb-8 min-h-screen flex flex-col
+        className={`flex-1 min-w-0 min-h-screen flex flex-col
           transition-[margin-left] duration-200 ease-out motion-reduce:transition-none
           ${collapsed ? 'lg:ml-[82px]' : 'lg:ml-[264px]'}
+          ${isFullBleed ? 'pt-16 lg:pt-0 p-0 h-screen overflow-hidden' : 'pt-20 lg:pt-8 px-4 sm:px-6 lg:px-8 pb-8'}
           print:ml-0 print:p-0 print:pt-0 print:min-h-0 print:h-auto print:block`}
       >
-        <div className="max-w-7xl mx-auto w-full flex-1 print:max-w-none print:w-full print:h-auto">
+        <div
+          className={
+            isFullBleed
+              ? 'w-full h-full flex-1 flex flex-col min-h-0'
+              : 'max-w-7xl mx-auto w-full flex-1 print:max-w-none print:w-full print:h-auto'
+          }
+        >
           {children}
         </div>
       </main>

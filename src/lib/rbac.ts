@@ -10,6 +10,7 @@ export type RolePermissions = Record<string, ModulePermissions>;
 export const ALL_MODULES = [
   { id: 'inicio', label: 'Inicio', defaultPerms: { ver: true, crear: false, editar: false, eliminar: false } },
   { id: 'dashboard', label: 'Dashboard', defaultPerms: { ver: false, crear: false, editar: false, eliminar: false } },
+  { id: 'oficina-virtual', label: 'Movida HQ (Agentes)', defaultPerms: { ver: false, crear: false, editar: false, eliminar: false } },
   { id: 'tareas', label: 'Tareas', defaultPerms: { ver: false, crear: false, editar: false, eliminar: false } },
   { id: 'recordatorios', label: 'Recordatorios', defaultPerms: { ver: false, crear: false, editar: false, eliminar: false } },
   { id: 'soporte-lexlatin', label: 'Soporte LexLatin', defaultPerms: { ver: false, crear: false, editar: false, eliminar: false } },

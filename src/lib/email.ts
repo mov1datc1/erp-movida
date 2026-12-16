@@ -833,3 +833,113 @@ export async function sendTaskNotificationById(taskId: string, targetEmail?: str
     return { success: false, error: error.message };
   }
 }
+
+export interface AgentCorporateEmailParams {
+  to: string | string[];
+  cc?: string[];
+  subject: string;
+  bodyText: string;
+  badge?: string;
+  headline?: string;
+  footerNote?: string;
+  fromName?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+}
+
+/**
+ * Envía un correo corporativo formateado con branding Movida TCI usando la cuenta SMTP configurada (SiteGround / EMAIL_ACCOUNTS).
+ */
+export async function sendAgentCorporateEmail(params: AgentCorporateEmailParams): Promise<{
+  success: boolean;
+  messageId?: string;
+  accepted?: string[];
+  rejected?: string[];
+  error?: string;
+}> {
+  try {
+    const mail = await getMailTransporter();
+    if (!mail) {
+      return { success: false, error: 'SMTP no configurado o inactivo en Configuración → Correo.' };
+    }
+
+    const toList = (Array.isArray(params.to) ? params.to : params.to.split(','))
+      .map((e) => e.trim())
+      .filter((e) => e.includes('@'));
+
+    if (toList.length === 0) {
+      return { success: false, error: 'No se encontró un correo destinatario válido.' };
+    }
+
+    const ccList = (params.cc || [])
+      .map((e) => e.trim())
+      .filter((e) => e.includes('@') && !toList.includes(e));
+
+    const escapeHtml = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const paragraphsHtml = params.bodyText
+      .split(/\n{2,}/)
+      .map((block) => `<p style="margin:0 0 14px 0;line-height:1.65;color:#1e293b;font-size:14px;">${escapeHtml(block).replace(/\n/g, '<br/>')}</p>`)
+      .join('');
+
+    const ctaHtml =
+      params.ctaLabel && params.ctaUrl
+        ? `<div style="margin:24px 0 8px 0;">
+             <a href="${escapeHtml(params.ctaUrl)}" style="display:inline-block;background:#0070c0;color:#ffffff;font-weight:700;font-size:13px;text-decoration:none;padding:11px 20px;border-radius:10px;">
+               ${escapeHtml(params.ctaLabel)}
+             </a>
+           </div>`
+        : '';
+
+    const html = `
+      <div style="font-family:'Inter',-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:#eef4fb;padding:28px 16px;">
+        <div style="max-width:620px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #dbe6f5;box-shadow:0 8px 24px -10px rgba(0,1,92,0.12);">
+          <div style="background:linear-gradient(135deg,#00015c 0%,#0070c0 100%);padding:22px 28px;color:#ffffff;">
+            ${
+              params.badge
+                ? `<div style="display:inline-block;background:rgba(255,255,255,0.16);border:1px solid rgba(255,255,255,0.28);color:#e0f2fe;font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;padding:4px 10px;border-radius:999px;margin-bottom:10px;">${escapeHtml(params.badge)}</div>`
+                : ''
+            }
+            <h1 style="margin:0;font-size:20px;font-weight:800;letter-spacing:-0.01em;color:#ffffff;">
+              ${escapeHtml(params.headline || params.subject)}
+            </h1>
+            <p style="margin:4px 0 0 0;font-size:12px;color:#bae6fd;">Movida TCI · ERP Operativo</p>
+          </div>
+          <div style="padding:26px 28px;">
+            ${paragraphsHtml}
+            ${ctaHtml}
+          </div>
+          <div style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:14px 28px;font-size:11px;color:#64748b;">
+            ${escapeHtml(params.footerNote || 'Movida TCI · Illinois 27, Colonia Nápoles, Ciudad de México · movidatci.com')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    const info = await mail.transporter.sendMail({
+      from: `"${params.fromName || mail.config.fromName || 'Movida TCI'}" <${mail.config.user}>`,
+      to: toList.join(', '),
+      ...(ccList.length > 0 ? { cc: ccList.join(', ') } : {}),
+      subject: params.subject,
+      text: params.bodyText,
+      html,
+    });
+
+    const accepted = Array.isArray(info.accepted) ? info.accepted.map(String) : [];
+    const rejected = Array.isArray(info.rejected) ? info.rejected.map(String) : [];
+    return {
+      success: true,
+      messageId: info.messageId,
+      accepted,
+      rejected,
+    };
+  } catch (error: any) {
+    console.error('[SMTP] Error en sendAgentCorporateEmail:', error);
+    return { success: false, error: error.message || 'Error enviando correo corporativo' };
+  }
+}
