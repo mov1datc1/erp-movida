@@ -278,9 +278,13 @@ export async function timbrarFacturaCFDI(facturaId: string, timbradoData: {
   forma_pago: string;
   metodo_pago: string;
   clave_producto: string;
+  clave_unidad?: string;
+  iva_incluido?: boolean;
+  enviar_al_cliente?: boolean;
 }) {
   try {
     const { getFacturapiClient } = await import('@/lib/facturapi');
+    const { uploadFiscalDocument } = await import('@/lib/fiscal/storageHelper');
     const facturapi = await getFacturapiClient();
 
     const factura = await prisma.factura.findUnique({
@@ -302,65 +306,165 @@ export async function timbrarFacturaCFDI(facturaId: string, timbradoData: {
     // 1. Crear o encontrar cliente en Facturapi
     const customer = await facturapi.customers.create({
       legal_name: factura.cliente.razon_social || factura.cliente.nombre,
-      tax_id: factura.cliente.rfc_taxid,
+      tax_id: factura.cliente.rfc_taxid.toUpperCase().trim(),
       tax_system: timbradoData.regimen_fiscal,
       address: {
-        zip: factura.cliente.codigo_postal
+        zip: factura.cliente.codigo_postal.trim()
       },
       email: factura.cliente.email || undefined
     });
 
-    // 2. Crear productos en Facturapi (múltiples ítems si existen, o uno genérico)
-    const invoiceItems: { product: string; quantity: number }[] = [];
+    // 2. Construir conceptos CFDI 4.0 (por defecto +16% IVA sobre precio base, unit_key E48 Unidad de servicio)
+    const unitKey = timbradoData.clave_unidad || 'E48';
+    const taxIncluded = timbradoData.iva_incluido === true;
+    const invoiceItems: Array<{
+      quantity: number;
+      product: {
+        description: string;
+        product_key: string;
+        unit_key: string;
+        price: number;
+        tax_included: boolean;
+        taxes: Array<{ type: 'IVA'; rate: number }>;
+      };
+    }> = [];
+
     if (factura.items && factura.items.length > 0) {
       for (const item of factura.items) {
         const desc = item.detalle ? `${item.descripcion} - ${item.detalle}` : item.descripcion;
-        const prod = await facturapi.products.create({
-          description: desc,
-          product_key: timbradoData.clave_producto,
-          price: item.precio_unitario,
-          taxes: [{ type: 'IVA', rate: 0.16 }]
+        invoiceItems.push({
+          quantity: item.cantidad || 1,
+          product: {
+            description: desc.slice(0, 990),
+            product_key: timbradoData.clave_producto,
+            unit_key: unitKey,
+            price: item.precio_unitario,
+            tax_included: taxIncluded,
+            taxes: [{ type: 'IVA', rate: 0.16 }],
+          },
         });
-        invoiceItems.push({ product: prod.id, quantity: item.cantidad });
       }
     } else {
-      const product = await facturapi.products.create({
-        description: factura.descripcion || 'Servicios según cotización',
-        product_key: timbradoData.clave_producto,
-        price: factura.monto_total,
-        taxes: [{ type: 'IVA', rate: 0.16 }]
+      invoiceItems.push({
+        quantity: 1,
+        product: {
+          description: (factura.descripcion || 'Servicios profesionales').slice(0, 990),
+          product_key: timbradoData.clave_producto,
+          unit_key: unitKey,
+          price: factura.monto_total,
+          tax_included: taxIncluded,
+          taxes: [{ type: 'IVA', rate: 0.16 }],
+        },
       });
-      invoiceItems.push({ product: product.id, quantity: 1 });
     }
 
-    // 3. Generar Recibo/Factura (Invoice) en Facturapi
+    // 3. Timbrar Factura CFDI 4.0 ante el SAT vía Facturapi
     const invoice = await facturapi.invoices.create({
       customer: customer.id,
-      items: invoiceItems,
+      items: invoiceItems as any,
       use: timbradoData.uso_cfdi,
       payment_form: timbradoData.forma_pago,
-      payment_method: timbradoData.metodo_pago
+      payment_method: timbradoData.metodo_pago,
+      currency: factura.es_usa ? 'USD' : 'MXN',
     });
 
-    // 4. Descargar PDF y XML URLs 
-    // Facturapi ya nos regresa un objeto con los links directos una vez timbrada exitosamente
-    
+    // 4. Descargar PDF y XML reales y archivarlos en Supabase Storage
+    const monthStr = new Date().toISOString().slice(0, 7);
+    const baseFile = `CFDI_${invoice.folio_number || invoice.id}`;
+    let urlPdf: string | null = invoice.verification_url || null;
+    let urlXml: string | null = invoice.verification_url || null;
+
+    const streamToBuffer = async (stream: any): Promise<Buffer | null> => {
+      if (!stream) return null;
+      if (Buffer.isBuffer(stream)) return stream;
+      if (typeof stream[Symbol.asyncIterator] === 'function') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of stream) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        return Buffer.concat(chunks);
+      }
+      return null;
+    };
+
+    try {
+      const [pdfStream, xmlStream] = await Promise.all([
+        facturapi.invoices.downloadPdf(invoice.id),
+        facturapi.invoices.downloadXml(invoice.id),
+      ]);
+      const [pdfBuf, xmlBuf] = await Promise.all([
+        streamToBuffer(pdfStream),
+        streamToBuffer(xmlStream),
+      ]);
+      const [storedPdf, storedXml] = await Promise.all([
+        pdfBuf
+          ? uploadFiscalDocument({
+              folder: 'emitidas',
+              monthStr,
+              fileName: `${baseFile}.pdf`,
+              content: pdfBuf,
+              contentType: 'application/pdf',
+            })
+          : Promise.resolve(null),
+        xmlBuf
+          ? uploadFiscalDocument({
+              folder: 'emitidas',
+              monthStr,
+              fileName: `${baseFile}.xml`,
+              content: xmlBuf,
+              contentType: 'application/xml',
+            })
+          : Promise.resolve(null),
+      ]);
+      if (storedPdf) urlPdf = storedPdf;
+      if (storedXml) urlXml = storedXml;
+    } catch (dlErr) {
+      console.warn('[Facturapi] No se pudieron almacenar binarios PDF/XML, usando verification_url:', dlErr);
+    }
+
+    // 5. Enviar automáticamente al cliente si tiene correo y se solicitó
+    if (timbradoData.enviar_al_cliente !== false && factura.cliente.email) {
+      try {
+        await facturapi.invoices.sendByEmail(invoice.id);
+      } catch (mailErr) {
+        console.warn('[Facturapi] Timbrada OK pero falló sendByEmail:', mailErr);
+      }
+    }
+
     const updatedFactura = await prisma.factura.update({
       where: { id: facturaId },
       data: {
         estatus_cfdi: 'FACTURADO',
+        monto_total: typeof invoice.total === 'number' && invoice.total > 0 ? invoice.total : factura.monto_total,
         folio_fiscal: invoice.folio_number?.toString() || invoice.id,
         uuid_sat: invoice.uuid,
         facturapi_id: invoice.id,
-        url_pdf: invoice.verification_url, // Usando la URL de validación temporalmente, o facturapi dashboard url
-        url_xml: invoice.verification_url, 
+        url_pdf: urlPdf,
+        url_xml: urlXml,
+        fecha_facturado: new Date(),
         forma_pago: timbradoData.forma_pago,
         metodo_pago: timbradoData.metodo_pago as MetodoPagoCFDI,
         uso_cfdi: timbradoData.uso_cfdi
       }
     });
 
+    await prisma.agentActivityLog
+      .create({
+        data: {
+          agent_key: 'factura',
+          tipo: 'ok',
+          titulo: `CFDI 4.0 timbrado en Facturapi · ${updatedFactura.folio_fiscal} (${factura.cliente.empresa || factura.cliente.nombre})`,
+          detalle: `UUID: ${invoice.uuid} · Total: $${updatedFactura.monto_total.toFixed(2)}`,
+          referencia_tipo: 'FACTURA',
+          referencia_id: updatedFactura.id,
+          ejecutado_por: 'Facturapi CFDI 4.0',
+        },
+      })
+      .catch(() => null);
+
     revalidatePath('/crm/facturacion');
+    revalidatePath('/contable');
+    revalidatePath('/oficina-virtual');
     return { success: true, factura: updatedFactura };
   } catch (error: any) {
     console.error('Error timbrando CFDI:', error);

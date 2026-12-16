@@ -6,6 +6,7 @@ import { getLexLatinAgentRequests, getLatestLexLatinReportSnapshot } from '@/lib
 import { sendAgentCorporateEmail } from '@/lib/email';
 import { runPmAgentScan, runPmCustomTask } from '@/lib/hq/pmAgent';
 import { runCobranzaAgentScan, runCobranzaCustomTask } from '@/lib/hq/cobranzaAgent';
+import { syncFinancialImapInbox } from '@/lib/fiscal/imapFinanceSync';
 import {
   generateMarketingContent,
   MarketingChannel,
@@ -115,8 +116,9 @@ const AGENT_META: AgentMeta[] = [
     fase: 'Fase 1 · EN PRODUCCIÓN',
     erpHref: '/contable',
     erpLabel: 'Abrir Buzón Contable',
-    canRunScan: false,
-    tools: ['WhatsApp Cloud API (+52 33 2164 8232)', 'GPT-4o-mini Vision', 'Lock FOR UPDATE', 'Conversión USD→MXN'],
+    canRunScan: true,
+    scanLabel: 'Sincronizar Correo IMAP',
+    tools: ['WhatsApp Cloud API (+52 33 2164 8232)', 'IMAP Finanzas & Suscripciones', 'GPT-4o-mini Vision', 'Paquete Contador XLSX'],
     guardrails: [
       'Nunca asienta pólizas finales sin confirmación de fecha y tipo de cambio',
       'Deduplicación estricta por waMessageId (Meta retries)',
@@ -208,20 +210,22 @@ const AGENT_META: AgentMeta[] = [
   {
     id: 'factura',
     name: 'Agente Facturación',
-    role: 'Prefacturas MX (CFDI) y USA',
+    role: 'CFDI 4.0 (Aspel IMAP + Facturapi)',
     room: 'finanzas',
     color: '#8b5cf6',
     home: { x: 760, y: 365 },
-    maturity: 'LECTURA',
-    fase: 'Lectura ERP en vivo',
+    maturity: 'REAL',
+    fase: 'En producción · Aspel + Facturapi',
     erpHref: '/crm/facturacion',
     erpLabel: 'Abrir Facturación',
-    canRunScan: false,
-    tools: ['Facturas MX/USA', 'Prefacturas', 'Facturapi CFDI 4.0'],
+    canRunScan: true,
+    scanLabel: 'Leer XML/PDF Aspel (IMAP)',
+    tools: ['Parser XML CFDI 4.0', 'Supabase Storage PDF/XML', 'Facturapi CFDI 4.0', 'Despacho Dual a Clientes'],
     guardrails: [
-      'Ningún CFDI se timbra automáticamente sin confirmación humana',
-      'Monitorea prefacturas en borrador y flujo Order-to-Cash',
+      'Ningún CFDI se timbra ni envía sin confirmación humana en Sala de Socios',
+      'Si el correo al cliente ya iba en Para:, archiva PDF/XML sin duplicar envío',
     ],
+    note: 'Lee XML+PDF de Aspel en agente.soporte@movidatci.com, archiva en CXC y prepara timbrado Facturapi 2027.',
   },
   {
     id: 'asistente',
@@ -783,7 +787,7 @@ export async function runAllActiveHQAgents(params?: {
   const configs = await prisma.agentConfig.findMany();
   const pausedKeys = new Set(configs.filter((c) => c.pausado).map((c) => c.agent_key));
 
-  const [pm, cobranza, comercial] = await Promise.all([
+  const [pm, cobranza, comercial, imapFin] = await Promise.all([
     pausedKeys.has('pm')
       ? Promise.resolve({ resumen: 'Agente PM pausado.' })
       : runPmAgentScan({ triggeredBy, allowAutoSend: params?.allowAutoSend }),
@@ -793,10 +797,13 @@ export async function runAllActiveHQAgents(params?: {
     pausedKeys.has('crm')
       ? Promise.resolve({ resumen: 'Agente Comercial pausado.' })
       : runComercialLeadsScan({ triggeredBy }),
+    pausedKeys.has('contable') && pausedKeys.has('factura')
+      ? Promise.resolve({ message: 'IMAP Financiero pausado.' })
+      : syncFinancialImapInbox({ triggeredBy }),
   ]);
 
   const now = new Date();
-  const summary = 'Orquestación completada: PM, Cobranza y Comercial actualizados.';
+  const summary = 'Orquestación completada: PM, Cobranza, Comercial e IMAP Financiero actualizados.';
 
   await Promise.all([
     prisma.agentConfig.upsert({
@@ -818,6 +825,7 @@ export async function runAllActiveHQAgents(params?: {
           (pm as any).resumen,
           (cobranza as any).resumen,
           (comercial as any).resumen,
+          (imapFin as any).message,
         ]
           .filter(Boolean)
           .join(' | '),
@@ -1055,6 +1063,10 @@ export async function runSingleAgentScan(params: {
   if (params.agentKey === 'crm') {
     const res = await runComercialLeadsScan({ triggeredBy: params.triggeredBy });
     return { success: true, message: `${res.resumen} (${res.aprobacionesCreadas} borrador(es) en Sala de Socios).` };
+  }
+  if (params.agentKey === 'contable' || params.agentKey === 'factura') {
+    const res = await syncFinancialImapInbox({ triggeredBy: params.triggeredBy });
+    return { success: res.success, message: res.message };
   }
   return { success: false, message: 'Este agente opera por webhook/módulo dedicado o está en modo lectura.' };
 }

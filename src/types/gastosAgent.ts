@@ -48,10 +48,23 @@ export interface ComprobanteGastoView {
   estado: EstadoComprobanteGasto;
   confianza: number;
   waMessageId?: string;
-  
+  email_uid?: string;
+
+  // Datos Fiscales / Contador (Nacionales CFDI vs Internacionales)
+  origen_fiscal?: 'NACIONAL_CFDI' | 'INTERNACIONAL' | 'SIN_COMPROBANTE';
+  rfc_emisor?: string;
+  rfc_receptor?: string;
+  uuid_sat?: string;
+  subtotal?: number;
+  iva?: number;
+  url_pdf?: string;
+  url_xml?: string;
+
   // Conciliación
   cuenta_por_pagar_id?: string;
   cuenta_por_pagar_folio?: string;
+  factura_id?: string;
+  factura_folio?: string;
   movimiento_financiero_id?: string;
   proveedor_id?: string;
   proveedor_nombre?: string;
@@ -63,8 +76,16 @@ export interface ComprobanteGastoView {
   conciliadoPor?: string;
 }
 
+export interface GmailForwardingVerification {
+  code?: string;
+  link?: string;
+  fromEmail: string;
+  receivedAt: string;
+}
+
 export interface GastosBuzonStore {
   comprobantes: ComprobanteGastoView[];
+  gmailVerification?: GmailForwardingVerification | null;
   webhookConfig?: {
     verifyToken: string;
     phoneNumberId?: string;

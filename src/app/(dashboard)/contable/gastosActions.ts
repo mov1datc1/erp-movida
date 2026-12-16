@@ -10,6 +10,7 @@ import {
   reactivarComprobante,
 } from '@/lib/gastosAgent';
 import { ComprobanteGastoView, GastosBuzonStore } from '@/types/gastosAgent';
+import { syncFinancialImapInbox, type ImapFinanceSyncResult } from '@/lib/fiscal/imapFinanceSync';
 
 export async function cargarBuzonGastosAction(): Promise<GastosBuzonStore> {
   return await getGastosStore();
@@ -57,6 +58,7 @@ export async function analizarYRegistrarComprobanteAction(params: {
 export async function conciliarComprobanteAction(params: {
   comprobanteId: string;
   cuentaPorPagarId?: string;
+  facturaId?: string;
   crearMovimientoFinanciero?: boolean;
   categoria?: string;
   usuario?: string;
@@ -67,10 +69,31 @@ export async function conciliarComprobanteAction(params: {
   try {
     const res = await conciliarComprobante(params);
     revalidatePath('/contable');
+    revalidatePath('/crm/facturacion');
+    revalidatePath('/oficina-virtual');
     return { success: true, message: res.message, comprobante: res.comprobante };
   } catch (error: any) {
     console.error('Error en conciliarComprobanteAction:', error);
     return { success: false, error: error.message || 'Error conciliando comprobante.' };
+  }
+}
+
+export async function syncImapFinanceAction(): Promise<{
+  success: boolean;
+  syncResult?: ImapFinanceSyncResult;
+  store?: GastosBuzonStore;
+  error?: string;
+}> {
+  try {
+    const syncResult = await syncFinancialImapInbox({ triggeredBy: 'Buzón Contable ERP' });
+    const store = await getGastosStore();
+    revalidatePath('/contable');
+    revalidatePath('/crm/facturacion');
+    revalidatePath('/oficina-virtual');
+    return { success: syncResult.success, syncResult, store, error: syncResult.error };
+  } catch (error: any) {
+    console.error('Error en syncImapFinanceAction:', error);
+    return { success: false, error: error.message || 'Error sincronizando correos IMAP.' };
   }
 }
 

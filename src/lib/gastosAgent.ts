@@ -479,6 +479,7 @@ export async function registrarComprobantesExtraidos(params: {
 export async function conciliarComprobante(params: {
   comprobanteId: string;
   cuentaPorPagarId?: string;
+  facturaId?: string;
   crearMovimientoFinanciero?: boolean;
   categoria?: string;
   usuario?: string;
@@ -508,12 +509,84 @@ export async function conciliarComprobante(params: {
     : '';
 
   let cuentaPorPagarFolio: string | undefined;
+  let facturaFolio: string | undefined;
   let proveedorId: string | undefined;
   let proveedorNombre: string | undefined;
   let movimientoId: string | undefined;
+  const esFiscal = comp.origen_fiscal === 'NACIONAL_CFDI';
 
-  // 1. Conciliar contra Cuenta por Pagar si se indicó
-  if (params.cuentaPorPagarId) {
+  // 1. Conciliar contra Factura / Cuenta por Cobrar (CXC — ej. pago de cliente Cote France recibido por WhatsApp)
+  if (params.facturaId) {
+    const factura = await prisma.factura.findUnique({
+      where: { id: params.facturaId },
+      include: { cliente: true },
+    });
+
+    if (!factura) throw new Error('La factura (Cuenta por Cobrar) seleccionada no existe.');
+
+    facturaFolio = factura.folio_fiscal || factura.folio;
+    proveedorNombre = factura.cliente?.empresa || factura.cliente?.nombre;
+
+    const montoAplicadoFactura = factura.es_usa && isForeignCurrency ? comp.monto : montoMxn;
+    const nuevoMontoPagado = Number(((factura.monto_pagado || 0) + montoAplicadoFactura).toFixed(2));
+    const nuevoEstatus = nuevoMontoPagado >= factura.monto_total - 0.5 ? 'PAGADA' : 'PAGADA_PARCIALMENTE';
+
+    const pagoParcial = await prisma.pagoParcial.create({
+      data: {
+        factura_id: factura.id,
+        monto: montoAplicadoFactura,
+        fecha: fechaDate,
+        metodo_pago: comp.medio_pago || 'Transferencia',
+        referencia: `${comp.referencia || comp.folio}${fxTag}`,
+        requiere_complemento: factura.metodo_pago === 'PPD',
+      },
+    });
+
+    await prisma.factura.update({
+      where: { id: factura.id },
+      data: {
+        monto_pagado: nuevoMontoPagado,
+        estatus: nuevoEstatus,
+      },
+    });
+
+    if (params.crearMovimientoFinanciero !== false) {
+      const mov = await prisma.movimientoFinanciero.create({
+        data: {
+          fecha: fechaDate,
+          descripcion: `[Cobro ${comp.folio}] ${factura.cliente?.empresa || factura.cliente?.nombre} · Factura ${facturaFolio}${fxTag}`,
+          monto: montoMxn,
+          monto_usd: isForeignCurrency ? comp.monto : null,
+          tipo_flujo: 'OPERATIVO',
+          sentido: 'INGRESO',
+          origen: `${comp.medio_pago} - ${comp.banco || 'Bancos'}`,
+          categoria_ingreso: params.categoria || 'Cobranza de Clientes',
+          linea_producto_id: factura.linea_producto_id || null,
+          proyecto_id: params.proyectoId || factura.proyecto_id || null,
+          es_fiscal: factura.requiere_cfdi || Boolean(factura.uuid_sat),
+        },
+      });
+      movimientoId = mov.id;
+
+      await prisma.pagoParcial.update({
+        where: { id: pagoParcial.id },
+        data: { movimiento_id: mov.id },
+      });
+    }
+
+    await prisma.actividadCRM
+      .create({
+        data: {
+          cliente_id: factura.cliente_id,
+          tipo: 'SISTEMA',
+          titulo: `Pago recibido vía Buzón IA (${comp.folio}) — Factura ${facturaFolio}`,
+          descripcion: `Se aplicó cobro de $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}. Estatus factura: ${nuevoEstatus}.`,
+        },
+      })
+      .catch(() => null);
+  }
+  // 2. Conciliar contra Cuenta por Pagar si se indicó
+  else if (params.cuentaPorPagarId) {
     const cxp = await prisma.cuentaPorPagar.findUnique({
       where: { id: params.cuentaPorPagarId },
       include: { proveedor: true },
@@ -562,7 +635,7 @@ export async function conciliarComprobante(params: {
           categoria_egreso: comp.tipo === 'EGRESO' ? (params.categoria || 'Proveedores / Honorarios') : null,
           categoria_ingreso: comp.tipo === 'INGRESO' ? (params.categoria || 'Ingresos Operativos') : null,
           proyecto_id: params.proyectoId || cxp.proyecto_id || null,
-          es_fiscal: false,
+          es_fiscal: esFiscal,
         },
       });
       movimientoId = mov.id;
@@ -573,7 +646,7 @@ export async function conciliarComprobante(params: {
       });
     }
   } else {
-    // 2. Conciliar como Movimiento Financiero directo (en MXN + referencia en USD)
+    // 3. Conciliar como Movimiento Financiero directo (en MXN + referencia en USD)
     const mov = await prisma.movimientoFinanciero.create({
       data: {
         fecha: fechaDate,
@@ -586,7 +659,7 @@ export async function conciliarComprobante(params: {
         categoria_egreso: comp.tipo === 'EGRESO' ? (params.categoria || 'Gastos Operativos') : null,
         categoria_ingreso: comp.tipo === 'INGRESO' ? (params.categoria || 'Ingresos Operativos') : null,
         proyecto_id: params.proyectoId || null,
-        es_fiscal: false,
+        es_fiscal: esFiscal,
       },
     });
     movimientoId = mov.id;
@@ -604,6 +677,8 @@ export async function conciliarComprobante(params: {
   comp.conciliadoPor = params.usuario || 'Jonathan Palacios';
   comp.cuenta_por_pagar_id = params.cuentaPorPagarId;
   comp.cuenta_por_pagar_folio = cuentaPorPagarFolio;
+  comp.factura_id = params.facturaId;
+  comp.factura_folio = facturaFolio;
   comp.proveedor_id = proveedorId;
   comp.proveedor_nombre = proveedorNombre || comp.proveedor_nombre;
   comp.movimiento_financiero_id = movimientoId;
@@ -613,9 +688,11 @@ export async function conciliarComprobante(params: {
 
   return {
     success: true,
-    message: isForeignCurrency
-      ? `Comprobante ${comp.folio} conciliado: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN (Ref: $${comp.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })} ${comp.moneda} @ TC ${rate}).`
-      : `Comprobante ${comp.folio} conciliado exitosamente por $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`,
+    message: facturaFolio
+      ? `Cobro ${comp.folio} aplicado a Factura ${facturaFolio} ($${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN).`
+      : isForeignCurrency
+        ? `Comprobante ${comp.folio} conciliado: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN (Ref: $${comp.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })} ${comp.moneda} @ TC ${rate}).`
+        : `Comprobante ${comp.folio} conciliado exitosamente por $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`,
     comprobante: comp,
   };
 }

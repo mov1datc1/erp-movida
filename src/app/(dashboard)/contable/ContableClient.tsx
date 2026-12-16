@@ -442,6 +442,7 @@ export default function ContableClient({
         <AgenteGastosWhatsAppView 
           initialStore={gastosStore}
           cuentasPorPagar={cuentasPorPagar}
+          facturasCobrar={facturasCobrar}
           proyectos={proyectos}
         />
       )}

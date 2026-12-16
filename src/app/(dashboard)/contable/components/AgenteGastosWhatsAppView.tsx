@@ -24,6 +24,11 @@ import {
   SlidersHorizontal,
   ChevronRight,
   FileCheck,
+  Mail,
+  Download,
+  FileText,
+  Globe,
+  Receipt,
 } from 'lucide-react';
 import { ComprobanteGastoView, GastosBuzonStore } from '@/types/gastosAgent';
 import {
@@ -31,7 +36,9 @@ import {
   conciliarComprobanteAction,
   descartarComprobanteAction,
   reactivarComprobanteAction,
+  syncImapFinanceAction,
 } from '../gastosActions';
+import type { ImapFinanceSyncResult } from '@/lib/fiscal/imapFinanceSync';
 
 interface CuentaPorPagarOption {
   id: string;
@@ -44,6 +51,19 @@ interface CuentaPorPagarOption {
   descripcion?: string | null;
 }
 
+interface FacturaCobrarOption {
+  id: string;
+  folio: string;
+  folio_fiscal?: string | null;
+  monto_total: number;
+  monto_pagado: number;
+  es_usa?: boolean;
+  cliente?: {
+    nombre: string;
+    empresa?: string | null;
+  };
+}
+
 interface ProyectoOption {
   id: string;
   nombre: string;
@@ -53,12 +73,14 @@ interface ProyectoOption {
 interface Props {
   initialStore: GastosBuzonStore;
   cuentasPorPagar: CuentaPorPagarOption[];
+  facturasCobrar?: FacturaCobrarOption[];
   proyectos: ProyectoOption[];
 }
 
 export default function AgenteGastosWhatsAppView({
   initialStore,
   cuentasPorPagar,
+  facturasCobrar = [],
   proyectos,
 }: Props) {
   const [store, setStore] = useState<GastosBuzonStore>(initialStore);
@@ -79,13 +101,19 @@ export default function AgenteGastosWhatsAppView({
 
   // Modal de Conciliación
   const [selectedComprobante, setSelectedComprobante] = useState<ComprobanteGastoView | null>(null);
-  const [conciliarModo, setConciliarModo] = useState<'CXP' | 'MOVIMIENTO'>('CXP');
+  const [conciliarModo, setConciliarModo] = useState<'CXC' | 'CXP' | 'MOVIMIENTO'>('CXP');
   const [selectedCxpId, setSelectedCxpId] = useState<string>('');
+  const [selectedFacturaId, setSelectedFacturaId] = useState<string>('');
   const [selectedCategoria, setSelectedCategoria] = useState<string>('Honorarios y Desarrollo');
   const [selectedProyectoId, setSelectedProyectoId] = useState<string>('');
   const [fechaReportada, setFechaReportada] = useState<string>('');
   const [tipoCambio, setTipoCambio] = useState<string>('20.00');
   const [isReconciling, setIsReconciling] = useState(false);
+
+  // Sincronización IMAP + Paquete Contador
+  const [isSyncingImap, setIsSyncingImap] = useState(false);
+  const [lastImapSync, setLastImapSync] = useState<ImapFinanceSyncResult | null>(null);
+  const [contadorMes, setContadorMes] = useState<string>(() => new Date().toISOString().slice(0, 7));
 
   // Copiado al portapapeles
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
@@ -189,6 +217,31 @@ export default function AgenteGastosWhatsAppView({
     setTimeout(() => setCopiedRef(null), 2000);
   };
 
+  const handleSyncImap = async () => {
+    setIsSyncingImap(true);
+    setStatusMessage(null);
+    try {
+      const res = await syncImapFinanceAction();
+      if (res.store) setStore(res.store);
+      if (res.syncResult) setLastImapSync(res.syncResult);
+      if (res.success) {
+        setStatusMessage({
+          type: 'success',
+          text: res.syncResult?.message || 'Buzón IMAP sincronizado correctamente.',
+        });
+      } else {
+        setStatusMessage({
+          type: 'error',
+          text: res.error || res.syncResult?.message || 'Error al sincronizar el correo IMAP.',
+        });
+      }
+    } catch (err: any) {
+      setStatusMessage({ type: 'error', text: err?.message || 'Error inesperado en IMAP.' });
+    } finally {
+      setIsSyncingImap(false);
+    }
+  };
+
   const handleOpenConciliarModal = (comp: ComprobanteGastoView) => {
     setSelectedComprobante(comp);
     setFechaReportada(comp.fecha || new Date().toISOString().split('T')[0]);
@@ -198,22 +251,39 @@ export default function AgenteGastosWhatsAppView({
     } catch {
       setTipoCambio(comp.tipo_cambio ? String(comp.tipo_cambio) : '20.00');
     }
-    // Intentar pre-seleccionar una CXP si el nombre de proveedor o monto coincide
-    const matchingCxp = cuentasPorPagar.find((cxp) => {
-      const pendiente = cxp.monto_total - cxp.monto_pagado;
-      const coincideMonto = Math.abs(pendiente - comp.monto) < 1;
-      const coincideProv =
-        comp.proveedor_nombre &&
-        cxp.proveedor?.nombre?.toLowerCase().includes(comp.proveedor_nombre.toLowerCase());
-      return coincideMonto || coincideProv;
-    });
 
-    if (matchingCxp) {
-      setSelectedCxpId(matchingCxp.id);
-      setConciliarModo('CXP');
-    } else {
+    // Si es INGRESO, intentar cruzar primero contra una Factura (Cuenta por Cobrar CXC)
+    if (comp.tipo === 'INGRESO' && facturasCobrar.length > 0) {
+      const matchingFac = facturasCobrar.find((fac) => {
+        const pendiente = fac.monto_total - fac.monto_pagado;
+        const coincideMonto = Math.abs(pendiente - comp.monto) < 5;
+        const clientName = `${fac.cliente?.empresa || ''} ${fac.cliente?.nombre || ''}`.toLowerCase();
+        const searchStr = `${comp.pagador} ${comp.destinatario} ${comp.nota_whatsapp || ''}`.toLowerCase();
+        const token = clientName.split(/\s+/).find((w) => w.length >= 4);
+        return coincideMonto || (token && searchStr.includes(token));
+      });
+      setSelectedFacturaId(matchingFac?.id || facturasCobrar[0].id);
       setSelectedCxpId(cuentasPorPagar[0]?.id || '');
-      setConciliarModo(cuentasPorPagar.length > 0 ? 'CXP' : 'MOVIMIENTO');
+      setConciliarModo('CXC');
+    } else {
+      // Intentar pre-seleccionar una CXP si el nombre de proveedor o monto coincide
+      const matchingCxp = cuentasPorPagar.find((cxp) => {
+        const pendiente = cxp.monto_total - cxp.monto_pagado;
+        const coincideMonto = Math.abs(pendiente - comp.monto) < 1;
+        const coincideProv =
+          comp.proveedor_nombre &&
+          cxp.proveedor?.nombre?.toLowerCase().includes(comp.proveedor_nombre.toLowerCase());
+        return coincideMonto || coincideProv;
+      });
+
+      setSelectedFacturaId(facturasCobrar[0]?.id || '');
+      if (matchingCxp) {
+        setSelectedCxpId(matchingCxp.id);
+        setConciliarModo('CXP');
+      } else {
+        setSelectedCxpId(cuentasPorPagar[0]?.id || '');
+        setConciliarModo(cuentasPorPagar.length > 0 ? 'CXP' : 'MOVIMIENTO');
+      }
     }
 
     if (comp.proyecto_nombre) {
@@ -250,6 +320,7 @@ export default function AgenteGastosWhatsAppView({
       const res = await conciliarComprobanteAction({
         comprobanteId: selectedComprobante.id,
         cuentaPorPagarId: conciliarModo === 'CXP' ? selectedCxpId : undefined,
+        facturaId: conciliarModo === 'CXC' ? selectedFacturaId : undefined,
         crearMovimientoFinanciero: true,
         categoria: selectedCategoria,
         proyectoId: selectedProyectoId || undefined,
@@ -384,11 +455,38 @@ export default function AgenteGastosWhatsAppView({
 
           <div className="flex flex-wrap gap-2.5">
             <button
+              type="button"
+              onClick={handleSyncImap}
+              disabled={isSyncingImap}
+              className="px-4 py-2.5 bg-[#0070c0] hover:bg-[#005a9c] disabled:opacity-60 text-white rounded-xl text-sm font-bold transition-all shadow-lg shadow-blue-500/20 flex items-center gap-2 cursor-pointer"
+              title="Lee Aspel PDF/XML, suscripciones (OpenAI/Claude/Hosting), Mercado Pago y código Gmail desde agente.soporte@movidatci.com"
+            >
+              <Mail className={`w-4 h-4 ${isSyncingImap ? 'animate-bounce' : ''}`} />
+              {isSyncingImap ? 'Leyendo Correo IMAP...' : 'Sincronizar Correo IMAP'}
+            </button>
+            <div className="flex items-center bg-white/10 border border-white/15 rounded-xl overflow-hidden backdrop-blur-sm">
+              <input
+                type="month"
+                value={contadorMes}
+                onChange={(e) => setContadorMes(e.target.value)}
+                className="bg-transparent text-white text-xs font-semibold px-2.5 py-2 outline-none"
+                title="Mes del Paquete Contador"
+              />
+              <a
+                href={`/api/contable/paquete-contador?mes=${contadorMes}`}
+                className="px-3 py-2.5 bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 transition-colors border-l border-white/15"
+                title="Descargar Excel consolidado para el Contador (Emitidas, Nacionales CFDI e Internacionales)"
+              >
+                <Download className="w-3.5 h-3.5 text-[#58b7ff]" />
+                Paquete Contador
+              </a>
+            </div>
+            <button
               onClick={() => setShowWebhookGuide(!showWebhookGuide)}
               className="px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl text-sm font-semibold transition-all border border-white/15 flex items-center gap-2 backdrop-blur-sm"
             >
               <Info className="w-4 h-4 text-emerald-400" />
-              {showWebhookGuide ? 'Ocultar Webhook' : 'Ver Webhook WhatsApp'}
+              {showWebhookGuide ? 'Ocultar Webhook' : 'Ver Webhook'}
             </button>
             <button
               onClick={() => fileInputRef.current?.click()}
@@ -399,6 +497,90 @@ export default function AgenteGastosWhatsAppView({
             </button>
           </div>
         </div>
+
+        {/* Banner Código / Enlace de Confirmación Gmail detectado vía IMAP */}
+        {(lastImapSync?.gmailVerification || store.gmailVerification) && (() => {
+          const gv = lastImapSync?.gmailVerification || store.gmailVerification!;
+          return (
+            <div className="mt-5 p-4 rounded-2xl bg-sky-500/15 border border-sky-300/40 text-sky-50 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5" /> Confirmación de Reenvío Gmail detectada ({gv.fromEmail})
+                </p>
+                {gv.code && (
+                  <p className="text-sm font-semibold">
+                    Código de confirmación:{' '}
+                    <span className="font-mono font-black text-lg text-white bg-black/30 px-2.5 py-0.5 rounded-lg select-all">
+                      {gv.code}
+                    </span>
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {gv.code && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(gv.code!, 'gmail-code')}
+                    className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedRef === 'gmail-code' ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedRef === 'gmail-code' ? 'Código copiado' : 'Copiar código'}
+                  </button>
+                )}
+                {gv.link && (
+                  <a
+                    href={gv.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Confirmar enlace Gmail
+                  </a>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Resumen de Facturas Emitidas Aspel CFDI 4.0 procesadas */}
+        {lastImapSync && lastImapSync.emitidasResumen.length > 0 && (
+          <div className="mt-4 p-4 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-50 space-y-2">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+              <FileText className="w-3.5 h-3.5" /> Facturas CFDI Emitidas leídas del Correo ({lastImapSync.emitidasResumen.length})
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {lastImapSync.emitidasResumen.map((em, i) => (
+                <div key={`${em.folio}-${i}`} className="bg-black/25 rounded-xl p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-white">{em.folio} · {em.cliente}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200 text-[10px] font-bold">
+                      {em.accion}
+                    </span>
+                  </div>
+                  <p className="text-emerald-100/90">
+                    Total: <strong>${em.total.toLocaleString('en-US', { minimumFractionDigits: 2 })} {em.moneda}</strong> · RFC: <span className="font-mono">{em.rfcReceptor}</span>
+                  </p>
+                  <p className="text-[11px] text-emerald-200/80 font-mono">
+                    SAT: {em.claveProdServ || '—'} · Unidad: {em.claveUnidad || '—'} · {em.metodoPago || '—'}/{em.formaPago || '—'} · Uso: {em.usoCFDI || '—'}
+                  </p>
+                  <div className="flex gap-2 pt-1">
+                    {em.urlPdf && (
+                      <a href={em.urlPdf} target="_blank" rel="noopener noreferrer" className="text-[11px] text-sky-300 hover:underline font-bold">
+                        Ver PDF ↗
+                      </a>
+                    )}
+                    {em.urlXml && (
+                      <a href={em.urlXml} target="_blank" rel="noopener noreferrer" className="text-[11px] text-sky-300 hover:underline font-bold">
+                        Ver XML ↗
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Panel Desplegable: Guía de Conexión Webhook de WhatsApp */}
         {showWebhookGuide && (
@@ -839,8 +1021,38 @@ export default function AgenteGastosWhatsAppView({
                       </div>
                     )}
 
-                    {/* Inferencia de Proyecto / Proveedor */}
-                    <div className="flex flex-wrap gap-1.5 pt-1">
+                    {/* Inferencia de Proyecto / Proveedor + Etiqueta Fiscal para Contador */}
+                    <div className="flex flex-wrap gap-1.5 pt-1 items-center">
+                      {comp.origen_fiscal === 'NACIONAL_CFDI' && (
+                        <span className="px-2 py-0.5 bg-blue-100 text-blue-800 text-[10px] font-bold rounded-md flex items-center gap-1">
+                          <FileText className="w-3 h-3" /> CFDI Nacional MX
+                        </span>
+                      )}
+                      {comp.origen_fiscal === 'INTERNACIONAL' && (
+                        <span className="px-2 py-0.5 bg-purple-100 text-purple-800 text-[10px] font-bold rounded-md flex items-center gap-1">
+                          <Globe className="w-3 h-3" /> Internacional / SaaS
+                        </span>
+                      )}
+                      {comp.url_pdf && (
+                        <a
+                          href={comp.url_pdf}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-bold rounded-md border border-rose-200"
+                        >
+                          PDF ↗
+                        </a>
+                      )}
+                      {comp.url_xml && (
+                        <a
+                          href={comp.url_xml}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2 py-0.5 bg-sky-50 hover:bg-sky-100 text-sky-700 text-[10px] font-bold rounded-md border border-sky-200"
+                        >
+                          XML ↗
+                        </a>
+                      )}
                       {comp.proyecto_nombre && (
                         <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] font-semibold rounded-md flex items-center gap-1">
                           <Building className="w-3 h-3 text-slate-400" /> {comp.proyecto_nombre}
@@ -861,9 +1073,11 @@ export default function AgenteGastosWhatsAppView({
                       <div className="bg-emerald-50/80 border border-emerald-200 p-2 rounded-xl text-[11px] text-emerald-900 mt-2">
                         <p className="font-bold flex items-center gap-1">
                           <FileCheck className="w-3.5 h-3.5 text-emerald-600" />
-                          {comp.cuenta_por_pagar_folio
-                            ? `Conciliado con Cuenta por Pagar ${comp.cuenta_por_pagar_folio}`
-                            : 'Registrado en Movimientos Financieros'}
+                          {comp.factura_folio
+                            ? `Cobro aplicado a Factura CXC ${comp.factura_folio}`
+                            : comp.cuenta_por_pagar_folio
+                              ? `Conciliado con Cuenta por Pagar ${comp.cuenta_por_pagar_folio}`
+                              : 'Registrado en Movimientos Financieros'}
                         </p>
                         {comp.monto_mxn && comp.tipo_cambio && (
                           <p className="text-[11px] font-bold text-emerald-800 mt-0.5">
@@ -1035,7 +1249,24 @@ export default function AgenteGastosWhatsAppView({
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
                 ¿Cómo deseas asentar este movimiento?
               </label>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConciliarModo('CXC')}
+                  className={`p-3 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between ${
+                    conciliarModo === 'CXC'
+                      ? 'border-[#0070c0] bg-blue-50/80 text-[#00015c] ring-2 ring-[#0070c0]/20'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="font-extrabold flex items-center gap-1.5">
+                    <Receipt className="w-4 h-4 text-[#0070c0]" /> Factura CXC
+                  </span>
+                  <span className="text-[10px] text-slate-500 font-normal mt-1">
+                    Marca pagada una Cuenta por Cobrar de cliente.
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setConciliarModo('CXP')}
@@ -1046,10 +1277,10 @@ export default function AgenteGastosWhatsAppView({
                   }`}
                 >
                   <span className="font-extrabold flex items-center gap-1.5">
-                    <FileCheck className="w-4 h-4 text-emerald-600" /> Vincular a CXP
+                    <FileCheck className="w-4 h-4 text-emerald-600" /> Vincular CXP
                   </span>
                   <span className="text-[10px] text-slate-500 font-normal mt-1">
-                    Amortiza una Cuenta por Pagar abierta a un proveedor.
+                    Amortiza una Cuenta por Pagar a proveedor.
                   </span>
                 </button>
 
@@ -1063,17 +1294,44 @@ export default function AgenteGastosWhatsAppView({
                   }`}
                 >
                   <span className="font-extrabold flex items-center gap-1.5">
-                    <CreditCard className="w-4 h-4 text-indigo-600" /> Movimiento Directo
+                    <CreditCard className="w-4 h-4 text-indigo-600" /> Directo
                   </span>
                   <span className="text-[10px] text-slate-500 font-normal mt-1">
-                    Registra el egreso/ingreso general en flujo contable.
+                    Registra el ingreso/egreso directo en flujo.
                   </span>
                 </button>
               </div>
             </div>
 
             {/* Opciones según el modo */}
-            {conciliarModo === 'CXP' ? (
+            {conciliarModo === 'CXC' ? (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Selecciona la Factura (Cuenta por Cobrar) a marcar pagada ({facturasCobrar.length} abiertas)
+                </label>
+                {facturasCobrar.length === 0 ? (
+                  <p className="text-xs text-amber-600 bg-amber-50 p-3 rounded-xl">
+                    No hay Facturas por Cobrar abiertas. Puedes registrarlo como Movimiento Directo.
+                  </p>
+                ) : (
+                  <select
+                    value={selectedFacturaId}
+                    onChange={(e) => setSelectedFacturaId(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-[#0070c0] outline-none bg-white"
+                  >
+                    {facturasCobrar.map((fac) => {
+                      const pendiente = Math.max(0, fac.monto_total - fac.monto_pagado);
+                      return (
+                        <option key={fac.id} value={fac.id}>
+                          {fac.folio_fiscal || fac.folio} · {fac.cliente?.empresa || fac.cliente?.nombre || 'Cliente'} — Saldo: $
+                          {pendiente.toLocaleString('en-US', { minimumFractionDigits: 2 })} {fac.es_usa ? 'USD' : 'MXN'}
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+              </div>
+            ) : conciliarModo === 'CXP' ? (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Selecciona la Cuenta por Pagar a abonar ({cuentasPorPagar.length} abiertas)
@@ -1145,7 +1403,13 @@ export default function AgenteGastosWhatsAppView({
               <button
                 type="button"
                 onClick={handleConfirmConciliacion}
-                disabled={isReconciling || !fechaReportada || (isForeign && !validRate) || (conciliarModo === 'CXP' && !selectedCxpId)}
+                disabled={
+                  isReconciling ||
+                  !fechaReportada ||
+                  (isForeign && !validRate) ||
+                  (conciliarModo === 'CXP' && !selectedCxpId) ||
+                  (conciliarModo === 'CXC' && !selectedFacturaId)
+                }
                 className="flex-1 py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition-all"
               >
                 {isReconciling ? (
