@@ -598,3 +598,65 @@ export async function crearFacturaMX(data: { cliente_id: string, monto_total: nu
     return { success: false, error: 'No se pudo crear la Factura MX' };
   }
 }
+
+export async function configurarRecurrenciaFactura(
+  facturaId: string,
+  config: {
+    activa: boolean;
+    frecuencia: 'MENSUAL' | 'QUINCENAL' | 'TRIMESTRAL' | 'ANUAL';
+    dia_mes: number;
+    duracion: 'INFINITA' | '3_MESES' | '6_MESES' | '12_MESES' | 'HASTA_FECHA';
+    total_ciclos?: number | null;
+    fecha_fin?: string | null;
+  }
+) {
+  try {
+    const ciclosMap: Record<string, number | null> = {
+      INFINITA: null,
+      '3_MESES': 3,
+      '6_MESES': 6,
+      '12_MESES': 12,
+      HASTA_FECHA: null,
+    };
+    const totalCiclos =
+      config.total_ciclos !== undefined ? config.total_ciclos : ciclosMap[config.duracion] ?? null;
+
+    const updated = await prisma.factura.update({
+      where: { id: facturaId },
+      data: {
+        es_recurrente: config.activa,
+        recurrencia_activa: config.activa,
+        recurrencia_frecuencia: config.activa ? config.frecuencia : null,
+        recurrencia_dia_mes: config.activa ? Math.min(31, Math.max(1, Number(config.dia_mes) || 15)) : null,
+        recurrencia_duracion: config.activa ? config.duracion : null,
+        recurrencia_total_ciclos: config.activa ? totalCiclos : null,
+        recurrencia_fecha_fin:
+          config.activa && config.duracion === 'HASTA_FECHA' && config.fecha_fin
+            ? new Date(`${config.fecha_fin}T23:59:59-06:00`)
+            : null,
+      },
+    });
+
+    revalidatePath('/crm/facturacion');
+    revalidatePath('/contable');
+    revalidatePath('/oficina-virtual');
+    return { success: true, factura: updated };
+  } catch (error: any) {
+    console.error('Error configurando recurrencia:', error);
+    return { success: false, error: error?.message || 'No se pudo guardar la recurrencia' };
+  }
+}
+
+export async function ejecutarFacturasRecurrentesAction() {
+  try {
+    const { processRecurringInvoices } = await import('@/lib/fiscal/recurringInvoices');
+    const res = await processRecurringInvoices({ triggeredBy: 'Facturación ERP' });
+    revalidatePath('/crm/facturacion');
+    revalidatePath('/contable');
+    revalidatePath('/oficina-virtual');
+    return { success: true, ...res };
+  } catch (error: any) {
+    console.error('Error generando facturas recurrentes:', error);
+    return { success: false, error: error?.message || 'Error al generar facturas recurrentes' };
+  }
+}

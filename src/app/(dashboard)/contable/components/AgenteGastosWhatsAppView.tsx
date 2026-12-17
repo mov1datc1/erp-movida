@@ -148,6 +148,9 @@ export default function AgenteGastosWhatsAppView({
   const [selectedProyectoId, setSelectedProyectoId] = useState<string>('');
   const [fechaReportada, setFechaReportada] = useState<string>('');
   const [tipoCambio, setTipoCambio] = useState<string>('20.00');
+  const [liquidarConComision, setLiquidarConComision] = useState<boolean>(false);
+  const [comisionPasarela, setComisionPasarela] = useState<string>('0');
+  const [fuentePagoCxc, setFuentePagoCxc] = useState<string>('PayPal');
   const [isReconciling, setIsReconciling] = useState(false);
 
   // Sincronización IMAP + Paquete Contador
@@ -306,6 +309,27 @@ export default function AgenteGastosWhatsAppView({
       return coincideMonto || (token && searchStr.includes(token));
     });
     setSelectedFacturaId(matchingFac?.id || facturasCobrar[0]?.id || '');
+    const initialFac = matchingFac || facturasCobrar[0];
+    const detectedSource = /paypal/i.test(`${comp.medio_pago} ${comp.banco || ''} ${comp.nota_whatsapp || ''}`)
+      ? 'PayPal'
+      : /stripe/i.test(`${comp.medio_pago} ${comp.banco || ''}`)
+        ? 'Stripe'
+        : /mercado\s*pago/i.test(`${comp.medio_pago} ${comp.banco || ''}`)
+          ? 'Mercado Pago'
+          : /zelle/i.test(`${comp.medio_pago} ${comp.banco || ''}`)
+            ? 'Zelle'
+            : 'Transferencia SPEI';
+    setFuentePagoCxc(detectedSource);
+    if (initialFac && !initialFac.es_usa && comp.moneda === 'MXN') {
+      const saldo = Math.max(0, initialFac.monto_total - initialFac.monto_pagado);
+      const diff = Number((saldo - comp.monto).toFixed(2));
+      const looksLikeFee = diff > 0 && diff <= saldo * 0.2;
+      setLiquidarConComision(looksLikeFee && detectedSource === 'PayPal');
+      setComisionPasarela(looksLikeFee ? String(diff) : '0');
+    } else {
+      setLiquidarConComision(false);
+      setComisionPasarela('0');
+    }
 
     if (comp.tipo === 'INGRESO' && facturasCobrar.length > 0) {
       setSelectedCxpId(cuentasPorPagar[0]?.id || '');
@@ -374,6 +398,9 @@ export default function AgenteGastosWhatsAppView({
         usuario: 'Jonathan Palacios',
         fechaReportada: fechaReportada || selectedComprobante.fecha,
         tipoCambio: needsFx ? parsedRate : undefined,
+        comisionPasarela:
+          conciliarModo === 'CXC' && liquidarConComision ? parseFloat(comisionPasarela) || 0 : undefined,
+        fuentePago: conciliarModo === 'CXC' ? fuentePagoCxc : undefined,
       });
 
       if (res.success) {
@@ -1501,17 +1528,110 @@ export default function AgenteGastosWhatsAppView({
                   </select>
                 )}
 
-                {selectedFac && (
-                  <div className="flex items-center justify-between text-[11px] bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
-                    <span className="font-bold text-[#00015c]">
-                      Tipo: {getFacturaBadgeLabel(getFacturaCategoria(selectedFac))} · {getFacturaDisplayFolio(selectedFac)}
-                    </span>
-                    <span className="text-slate-600 font-semibold">
-                      Saldo: ${Math.max(0, selectedFac.monto_total - selectedFac.monto_pagado).toLocaleString('en-US', { minimumFractionDigits: 2 })}{' '}
-                      {selectedFac.es_usa ? 'USD' : 'MXN'}
-                    </span>
-                  </div>
-                )}
+                {selectedFac && (() => {
+                  const saldoFac = Math.max(0, Number((selectedFac.monto_total - selectedFac.monto_pagado).toFixed(2)));
+                  const netoEnMonedaFac = selectedFac.es_usa
+                    ? (isForeign ? selectedComprobante.monto : previewUsdRef ?? selectedComprobante.monto)
+                    : previewMxn;
+                  const diffSugerida = Number(Math.max(0, saldoFac - netoEnMonedaFac).toFixed(2));
+                  const comVal = liquidarConComision ? Math.max(0, parseFloat(comisionPasarela) || 0) : 0;
+                  const monedaFac = selectedFac.es_usa ? 'USD' : 'MXN';
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between text-[11px] bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                        <span className="font-bold text-[#00015c]">
+                          Tipo: {getFacturaBadgeLabel(getFacturaCategoria(selectedFac))} · {getFacturaDisplayFolio(selectedFac)}
+                        </span>
+                        <span className="text-slate-600 font-semibold">
+                          Saldo: ${saldoFac.toLocaleString('en-US', { minimumFractionDigits: 2 })} {monedaFac}
+                        </span>
+                      </div>
+
+                      {/* Fuente de pago + Retención / Comisión de Pasarela (PayPal, Stripe, Banco) */}
+                      <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-amber-900 mb-1">
+                              Fuente / Pasarela de cobro
+                            </label>
+                            <select
+                              value={fuentePagoCxc}
+                              onChange={(e) => setFuentePagoCxc(e.target.value)}
+                              className="w-full px-2.5 py-2 bg-white border border-amber-200 rounded-xl text-xs font-semibold text-slate-800 outline-none"
+                            >
+                              <option value="PayPal">PayPal</option>
+                              <option value="Transferencia SPEI">Transferencia SPEI / Banco</option>
+                              <option value="Stripe">Stripe</option>
+                              <option value="Mercado Pago">Mercado Pago</option>
+                              <option value="Zelle">Zelle</option>
+                              <option value="Wise / Wire">Wise / Wire Transfer</option>
+                            </select>
+                          </div>
+
+                          <label className="flex items-center gap-2 bg-white border border-amber-200 rounded-xl px-3 py-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={liquidarConComision}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setLiquidarConComision(checked);
+                                if (checked && (!comisionPasarela || parseFloat(comisionPasarela) <= 0) && diffSugerida > 0) {
+                                  setComisionPasarela(String(diffSugerida));
+                                }
+                              }}
+                              className="rounded accent-amber-600 w-4 h-4"
+                            />
+                            <span className="text-[11px] font-bold text-amber-950 leading-tight">
+                              Hubo retención / comisión (ej. PayPal)
+                            </span>
+                          </label>
+                        </div>
+
+                        {liquidarConComision && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-amber-200/70 items-center">
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase text-amber-900 mb-1">
+                                Comisión retenida ({monedaFac})
+                              </label>
+                              <div className="flex gap-1.5">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={comisionPasarela}
+                                  onChange={(e) => setComisionPasarela(e.target.value)}
+                                  className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold font-mono text-slate-900"
+                                />
+                                {diffSugerida > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setComisionPasarela(String(diffSugerida))}
+                                    className="px-2 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                                    title="Usar diferencia exacta para liquidar factura al 100%"
+                                  >
+                                    Exacta (${diffSugerida})
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="text-[11px] text-amber-950 bg-white/80 rounded-xl p-2 border border-amber-200/60 space-y-0.5">
+                              <div>
+                                Ingreso factura: <strong>${(netoEnMonedaFac + comVal).toLocaleString('en-US', { minimumFractionDigits: 2 })} {monedaFac}</strong>
+                              </div>
+                              <div>
+                                Gasto comisión ({fuentePagoCxc}): <strong className="text-rose-700">-${comVal.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
+                              </div>
+                              <div className="text-emerald-700 font-bold">
+                                Neto en caja: ${netoEnMonedaFac.toLocaleString('en-US', { minimumFractionDigits: 2 })} {monedaFac}
+                                {netoEnMonedaFac + comVal >= saldoFac - 0.5 ? ' · LIQUIDADA 100%' : ''}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             ) : conciliarModo === 'CXP' ? (
               <div>

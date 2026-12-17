@@ -3,85 +3,116 @@
 import { prisma } from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
 
-export async function registrarPagoParcialCxC(facturaId: string, data: { monto: number, monto_mxn?: number, metodo_pago?: string, referencia?: string, fecha?: Date }) {
+export async function registrarPagoParcialCxC(
+  facturaId: string,
+  data: {
+    monto: number;
+    monto_mxn?: number;
+    metodo_pago?: string;
+    fuente_pago?: string;
+    comision?: number;
+    liquidarConComision?: boolean;
+    referencia?: string;
+    fecha?: Date;
+  }
+) {
   try {
     const factura = await prisma.factura.findUnique({
       where: { id: facturaId },
-      include: { cliente: true }
+      include: { cliente: true },
     });
 
     if (!factura) {
       return { success: false, error: 'Factura no encontrada' };
     }
 
-    const nuevoMontoPagado = (factura.monto_pagado || 0) + data.monto;
-    const nuevoEstatus = nuevoMontoPagado >= factura.monto_total ? 'PAGADA' : 'PAGADA_PARCIALMENTE';
+    const saldoPendiente = Math.max(0, Number((factura.monto_total - (factura.monto_pagado || 0)).toFixed(2)));
+    const comisionVal =
+      data.liquidarConComision && Number(data.comision) > 0 ? Number(Number(data.comision).toFixed(2)) : 0;
+    const fuenteLabel = data.fuente_pago || data.metodo_pago || 'Transferencia';
 
-    // 1. Crear el movimiento financiero (Ingreso)
+    // Si hay comisión de pasarela (ej. PayPal), la factura se abona por el bruto (neto recibido + comisión)
+    const montoAplicadoFactura = Number((data.monto + comisionVal).toFixed(2));
+    const nuevoMontoPagado = Number(((factura.monto_pagado || 0) + montoAplicadoFactura).toFixed(2));
+    const nuevoEstatus =
+      nuevoMontoPagado >= factura.monto_total - 0.5 || (data.liquidarConComision && montoAplicadoFactura >= saldoPendiente - 0.5)
+        ? 'PAGADA'
+        : 'PAGADA_PARCIALMENTE';
+
+    const fechaPago = data.fecha || new Date();
+    const tasaImplicita =
+      factura.es_usa && data.monto_mxn && data.monto > 0 ? data.monto_mxn / data.monto : 1;
+    const montoNetoMxn = data.monto_mxn !== undefined && data.monto_mxn > 0 ? data.monto_mxn : data.monto;
+    const comisionMxn = Number((comisionVal * tasaImplicita).toFixed(2));
+    const montoBrutoMxn = Number((montoNetoMxn + comisionMxn).toFixed(2));
+
+    // 1. Crear el movimiento financiero de INGRESO (Bruto de la factura para cuadrar contabilidad)
     const movimiento = await prisma.movimientoFinanciero.create({
       data: {
-        fecha: data.fecha || new Date(),
-        descripcion: `Pago de Factura/CxC: ${factura.folio} - ${factura.cliente.nombre}`,
-        monto: data.monto_mxn !== undefined && data.monto_mxn > 0 ? data.monto_mxn : data.monto,
+        fecha: fechaPago,
+        descripcion:
+          comisionMxn > 0
+            ? `Cobro Factura ${factura.folio} - ${factura.cliente.nombre} (${fuenteLabel} · Neto $${montoNetoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} + Com. $${comisionMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })})`
+            : `Pago de Factura/CxC: ${factura.folio} - ${factura.cliente.nombre} (${fuenteLabel})`,
+        monto: montoBrutoMxn,
+        monto_usd: factura.es_usa ? montoAplicadoFactura : null,
         tipo_flujo: 'OPERATIVO',
         sentido: 'INGRESO',
-        origen: 'SISTEMA_FACTURACION',
-        categoria_ingreso: factura.categoria || 'Ventas',
-        linea_producto_id: factura.linea_producto_id
-      }
+        origen: fuenteLabel,
+        categoria_ingreso: factura.categoria || 'Ventas y Servicios',
+        linea_producto_id: factura.linea_producto_id,
+        proyecto_id: factura.proyecto_id,
+        es_fiscal: factura.requiere_cfdi || Boolean(factura.uuid_sat),
+      },
     });
 
-    // 2. Crear el registro de pago parcial
-    const pago = await prisma.pagoParcial.create({
-      data: {
-        monto: data.monto,
-        fecha: data.fecha || new Date(),
-        metodo_pago: data.metodo_pago,
-        referencia: data.referencia,
-        factura_id: factura.id,
-        movimiento_id: movimiento.id
-      }
-    });
-
-    // 2.5 Si la factura está timbrada como PPD, intentamos emitir Complemento de Pago (REP)
-    let complemento_id = null;
-    let url_xml_complemento = null;
-    if (factura.estatus_cfdi === 'FACTURADO' && factura.metodo_pago === 'PPD' && factura.facturapi_id) {
-      try {
-        const { getFacturapiClient } = await import('@/lib/facturapi');
-        const facturapi = await getFacturapiClient();
-
-        // Determinar el número de parcialidad (contando los pagos existentes + 1)
-        const pagosAnteriores = await prisma.pagoParcial.count({ where: { factura_id: factura.id } });
-        
-        // El metodo_pago de UI viene como nombre, hay que mapearlo a clave SAT (ej: 'Transferencia' -> '03')
-        // Por simplicidad en este MVP asumiremos '03' Transferencia electrónica de fondos si no coincide con un código de 2 dígitos.
-        const formaPagoSat = (data.metodo_pago && data.metodo_pago.length === 2) ? data.metodo_pago : '03';
-
-        const receipt = await facturapi.receipts.create({
-          payment_form: formaPagoSat,
-          date: new Date(data.fecha || new Date()).toISOString(),
-          customer: factura.facturapi_id, // We don't have the customer ID directly on DB, wait!
-          // Actually Facturapi receipts can be created by invoice ID?
-          // No, receipts need customer ID. But since Factura doesn't store Facturapi Customer ID...
-          // We can just skip it here or fetch the invoice from facturapi to get the customer id.
-        });
-      } catch (err) {
-        console.warn('No se pudo generar el Complemento de Pago:', err);
-      }
+    // 1.5 Si hubo retención/comisión (PayPal, Stripe, etc.), registrar EGRESO automático de comisión para que la caja cuadre exacto al neto
+    if (comisionMxn > 0) {
+      await prisma.movimientoFinanciero.create({
+        data: {
+          fecha: fechaPago,
+          descripcion: `[Comisión ${fuenteLabel}] Retención de pasarela s/ Factura ${factura.folio} (${factura.cliente.nombre})`,
+          monto: comisionMxn,
+          monto_usd: factura.es_usa ? comisionVal : null,
+          tipo_flujo: 'OPERATIVO',
+          sentido: 'EGRESO',
+          origen: fuenteLabel,
+          categoria_egreso: 'Comisiones Bancarias y Pasarelas',
+          linea_producto_id: factura.linea_producto_id,
+          proyecto_id: factura.proyecto_id,
+          es_fiscal: false,
+        },
+      });
     }
+
+    // 2. Crear el registro de pago parcial con desglose neto + comisión
+    await prisma.pagoParcial.create({
+      data: {
+        monto: montoAplicadoFactura,
+        monto_neto: data.monto,
+        comision: comisionVal,
+        fuente_pago: fuenteLabel,
+        fecha: fechaPago,
+        metodo_pago: fuenteLabel,
+        referencia: data.referencia || (comisionVal > 0 ? `${fuenteLabel} (Comisión $${comisionVal.toFixed(2)})` : undefined),
+        factura_id: factura.id,
+        movimiento_id: movimiento.id,
+        requiere_complemento: factura.metodo_pago === 'PPD',
+      },
+    });
 
     // 3. Actualizar la factura
     await prisma.factura.update({
       where: { id: factura.id },
       data: {
         monto_pagado: nuevoMontoPagado,
-        estatus: nuevoEstatus as any
-      }
+        estatus: nuevoEstatus as any,
+      },
     });
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/oficina-virtual');
     return { success: true };
   } catch (error: any) {
     console.error('Error al registrar pago CxC:', error);

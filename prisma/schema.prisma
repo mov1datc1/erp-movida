@@ -428,6 +428,18 @@ model Factura {
   proyecto_id       String?
   proyecto          Proyecto?      @relation(fields: [proyecto_id], references: [id], onDelete: SetNull)
 
+  // Recurrencia automática de facturas
+  es_recurrente                Boolean   @default(false)
+  recurrencia_activa           Boolean   @default(false)
+  recurrencia_frecuencia       String?   // MENSUAL | QUINCENAL | TRIMESTRAL | ANUAL
+  recurrencia_dia_mes          Int?      // Día del mes (1-31), ej. 15 o 30
+  recurrencia_duracion         String?   // INFINITA | 3_MESES | 6_MESES | 12_MESES | HASTA_FECHA
+  recurrencia_total_ciclos     Int?      // null = infinita
+  recurrencia_ciclos_generados Int       @default(0)
+  recurrencia_fecha_fin        DateTime?
+  recurrencia_ultima_generacion DateTime?
+  factura_origen_id            String?   // ID de la factura plantilla si fue autogenerada
+
   items             FacturaItem[]
 
   createdAt DateTime @default(now())
@@ -519,6 +531,9 @@ model CuentaPorPagar {
 model PagoParcial {
   id                 String   @id @default(uuid())
   monto              Float
+  monto_neto         Float?   // Monto real depositado tras comisión (ej. PayPal)
+  comision           Float?   @default(0) // Retención/comisión de pasarela (PayPal, Stripe, Banco)
+  fuente_pago        String?  // PayPal, Stripe, Mercado Pago, SPEI, Zelle
   fecha              DateTime @default(now())
   metodo_pago        String?
   referencia         String?

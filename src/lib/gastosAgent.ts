@@ -487,6 +487,8 @@ export async function conciliarComprobante(params: {
   proyectoId?: string;
   fechaReportada?: string;
   tipoCambio?: number;
+  comisionPasarela?: number;
+  fuentePago?: string;
 }): Promise<{ success: boolean; message: string; comprobante: ComprobanteGastoView }> {
   const store = await getGastosStore();
   const index = store.comprobantes.findIndex(c => c.id === params.comprobanteId);
@@ -555,9 +557,18 @@ export async function conciliarComprobante(params: {
     facturaFolio = factura.folio;
     proveedorNombre = factura.cliente?.empresa || factura.cliente?.nombre;
 
-    const montoAplicadoFactura = factura.es_usa
+    const fuentePago = params.fuentePago?.trim() || comp.medio_pago || 'Transferencia';
+    const comisionRaw = Number(params.comisionPasarela || 0);
+    const comisionVal = Number.isFinite(comisionRaw) && comisionRaw > 0 ? Number(comisionRaw.toFixed(2)) : 0;
+
+    // Monto neto recibido en moneda de la factura + comisión de pasarela (ej. PayPal) para saldar la factura al 100%
+    const montoNetoFactura = factura.es_usa
       ? (isForeignCurrency ? comp.monto : montoUsdRef ?? comp.monto)
       : montoMxn;
+    const montoAplicadoFactura = Number((montoNetoFactura + comisionVal).toFixed(2));
+    const comisionMxn = factura.es_usa ? Number((comisionVal * rate).toFixed(2)) : comisionVal;
+    const montoBrutoMxn = Number((montoMxn + comisionMxn).toFixed(2));
+
     const nuevoMontoPagado = Number(((factura.monto_pagado || 0) + montoAplicadoFactura).toFixed(2));
     const nuevoEstatus = nuevoMontoPagado >= factura.monto_total - 0.5 ? 'PAGADA' : 'PAGADA_PARCIALMENTE';
 
@@ -565,9 +576,12 @@ export async function conciliarComprobante(params: {
       data: {
         factura_id: factura.id,
         monto: montoAplicadoFactura,
+        monto_neto: montoNetoFactura,
+        comision: comisionVal,
+        fuente_pago: fuentePago,
         fecha: fechaDate,
-        metodo_pago: comp.medio_pago || 'Transferencia',
-        referencia: `${comp.referencia || comp.folio}${fxTag}`,
+        metodo_pago: fuentePago,
+        referencia: `${comp.referencia || comp.folio}${fxTag}${comisionVal > 0 ? ` · Com. ${fuentePago}: $${comisionVal.toFixed(2)}` : ''}`,
         requiere_complemento: factura.metodo_pago === 'PPD',
       },
     });
@@ -577,7 +591,7 @@ export async function conciliarComprobante(params: {
       data: {
         monto_pagado: nuevoMontoPagado,
         estatus: nuevoEstatus,
-        ...(factura.es_usa ? { monto_mxn_estimado: montoMxn } : {}),
+        ...(factura.es_usa ? { monto_mxn_estimado: montoBrutoMxn } : {}),
       },
     });
 
@@ -585,12 +599,15 @@ export async function conciliarComprobante(params: {
       const mov = await prisma.movimientoFinanciero.create({
         data: {
           fecha: fechaDate,
-          descripcion: `[Cobro ${comp.folio}] ${factura.cliente?.empresa || factura.cliente?.nombre} · Factura ${facturaFolio}${fxTag}`,
-          monto: montoMxn,
-          monto_usd: montoUsdRef,
+          descripcion:
+            comisionMxn > 0
+              ? `[Cobro ${comp.folio}] ${factura.cliente?.empresa || factura.cliente?.nombre} · Factura ${facturaFolio} (${fuentePago} · Neto $${montoMxn.toFixed(2)} + Com. $${comisionMxn.toFixed(2)})${fxTag}`
+              : `[Cobro ${comp.folio}] ${factura.cliente?.empresa || factura.cliente?.nombre} · Factura ${facturaFolio} (${fuentePago})${fxTag}`,
+          monto: montoBrutoMxn,
+          monto_usd: montoUsdRef !== null ? Number((montoUsdRef + (factura.es_usa ? comisionVal : 0)).toFixed(2)) : null,
           tipo_flujo: 'OPERATIVO',
           sentido: 'INGRESO',
-          origen: `${comp.medio_pago} - ${comp.banco || 'Bancos'}`,
+          origen: `${fuentePago}${comp.banco ? ` - ${comp.banco}` : ''}`,
           categoria_ingreso: params.categoria || 'Cobranza de Clientes',
           linea_producto_id: factura.linea_producto_id || null,
           proyecto_id: params.proyectoId || factura.proyecto_id || null,
@@ -598,6 +615,25 @@ export async function conciliarComprobante(params: {
         },
       });
       movimientoId = mov.id;
+
+      // Registrar egreso separado de comisión de pasarela (ej. PayPal) para que el neto en caja sea exacto
+      if (comisionMxn > 0) {
+        await prisma.movimientoFinanciero.create({
+          data: {
+            fecha: fechaDate,
+            descripcion: `[Comisión ${fuentePago}] Retención de pasarela s/ Factura ${facturaFolio} (${factura.cliente?.empresa || factura.cliente?.nombre})`,
+            monto: comisionMxn,
+            monto_usd: factura.es_usa ? comisionVal : null,
+            tipo_flujo: 'OPERATIVO',
+            sentido: 'EGRESO',
+            origen: fuentePago,
+            categoria_egreso: 'Comisiones Bancarias y Pasarelas',
+            linea_producto_id: factura.linea_producto_id || null,
+            proyecto_id: params.proyectoId || factura.proyecto_id || null,
+            es_fiscal: false,
+          },
+        });
+      }
 
       await prisma.pagoParcial.update({
         where: { id: pagoParcial.id },
@@ -610,8 +646,8 @@ export async function conciliarComprobante(params: {
         data: {
           cliente_id: factura.cliente_id,
           tipo: 'SISTEMA',
-          titulo: `Pago recibido vía Buzón IA (${comp.folio}) — Factura ${facturaFolio}`,
-          descripcion: `Se aplicó cobro de $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}. Estatus factura: ${nuevoEstatus}.`,
+          titulo: `Pago recibido vía ${fuentePago} (${comp.folio}) — Factura ${facturaFolio}`,
+          descripcion: `Neto recibido: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${comisionMxn > 0 ? ` + Comisión ${fuentePago}: $${comisionMxn.toFixed(2)} MXN` : ''}${fxTag}. Estatus factura: ${nuevoEstatus}.`,
         },
       })
       .catch(() => null);

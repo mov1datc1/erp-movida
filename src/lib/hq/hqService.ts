@@ -7,6 +7,7 @@ import { sendAgentCorporateEmail } from '@/lib/email';
 import { runPmAgentScan, runPmCustomTask } from '@/lib/hq/pmAgent';
 import { runCobranzaAgentScan, runCobranzaCustomTask } from '@/lib/hq/cobranzaAgent';
 import { syncFinancialImapInbox } from '@/lib/fiscal/imapFinanceSync';
+import { processRecurringInvoices } from '@/lib/fiscal/recurringInvoices';
 import {
   generateMarketingContent,
   MarketingChannel,
@@ -787,7 +788,7 @@ export async function runAllActiveHQAgents(params?: {
   const configs = await prisma.agentConfig.findMany();
   const pausedKeys = new Set(configs.filter((c) => c.pausado).map((c) => c.agent_key));
 
-  const [pm, cobranza, comercial, imapFin] = await Promise.all([
+  const [pm, cobranza, comercial, imapFin, recurrentes] = await Promise.all([
     pausedKeys.has('pm')
       ? Promise.resolve({ resumen: 'Agente PM pausado.' })
       : runPmAgentScan({ triggeredBy, allowAutoSend: params?.allowAutoSend }),
@@ -800,10 +801,13 @@ export async function runAllActiveHQAgents(params?: {
     pausedKeys.has('contable') && pausedKeys.has('factura')
       ? Promise.resolve({ message: 'IMAP Financiero pausado.' })
       : syncFinancialImapInbox({ triggeredBy }),
+    pausedKeys.has('factura')
+      ? Promise.resolve({ message: 'Facturación recurrente pausada.' })
+      : processRecurringInvoices({ triggeredBy }),
   ]);
 
   const now = new Date();
-  const summary = 'Orquestación completada: PM, Cobranza, Comercial e IMAP Financiero actualizados.';
+  const summary = 'Orquestación completada: PM, Cobranza, Comercial, IMAP y Recurrentes actualizados.';
 
   await Promise.all([
     prisma.agentConfig.upsert({
@@ -826,6 +830,7 @@ export async function runAllActiveHQAgents(params?: {
           (cobranza as any).resumen,
           (comercial as any).resumen,
           (imapFin as any).message,
+          (recurrentes as any).message,
         ]
           .filter(Boolean)
           .join(' | '),
@@ -1064,9 +1069,16 @@ export async function runSingleAgentScan(params: {
     const res = await runComercialLeadsScan({ triggeredBy: params.triggeredBy });
     return { success: true, message: `${res.resumen} (${res.aprobacionesCreadas} borrador(es) en Sala de Socios).` };
   }
-  if (params.agentKey === 'contable' || params.agentKey === 'factura') {
+  if (params.agentKey === 'contable') {
     const res = await syncFinancialImapInbox({ triggeredBy: params.triggeredBy });
     return { success: res.success, message: res.message };
+  }
+  if (params.agentKey === 'factura') {
+    const [imap, rec] = await Promise.all([
+      syncFinancialImapInbox({ triggeredBy: params.triggeredBy }),
+      processRecurringInvoices({ triggeredBy: params.triggeredBy }),
+    ]);
+    return { success: imap.success, message: `${imap.message} | ${rec.message}` };
   }
   return { success: false, message: 'Este agente opera por webhook/módulo dedicado o está en modo lectura.' };
 }

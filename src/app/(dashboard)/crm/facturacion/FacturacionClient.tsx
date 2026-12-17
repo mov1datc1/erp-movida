@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X } from "lucide-react";
-import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura } from './actions';
+import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat } from "lucide-react";
+import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction } from './actions';
 import { registrarPagoParcialCxC } from '@/app/actions/pagos';
 import QRCode from 'react-qr-code';
 
@@ -276,15 +276,46 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
   // For printing
   const [printData, setPrintData] = useState<any>(null);
 
-  // For partial payments
+  // For partial payments (with smart PayPal / gateway commission support)
   const [isPagoModalOpen, setIsPagoModalOpen] = useState(false);
   const [pagoFormData, setPagoFormData] = useState({
     monto: '',
     monto_mxn: '',
     fecha: new Date().toISOString().split('T')[0],
     metodo_pago: 'Transferencia',
-    referencia: ''
+    referencia: '',
+    liquidarConComision: false,
+    comision: '0',
   });
+
+  // For Recurring Invoices Modal
+  const [recurrenciaFactura, setRecurrenciaFactura] = useState<any>(null);
+  const [recurrenciaForm, setRecurrenciaForm] = useState({
+    activa: true,
+    frecuencia: 'MENSUAL' as 'MENSUAL' | 'QUINCENAL' | 'TRIMESTRAL' | 'ANUAL',
+    dia_mes: 15,
+    duracion: 'INFINITA' as 'INFINITA' | '3_MESES' | '6_MESES' | '12_MESES' | 'HASTA_FECHA',
+    fecha_fin: '',
+  });
+  const [isRunningRecurrencia, setIsRunningRecurrencia] = useState(false);
+
+  const openRecurrenciaModal = (f: any, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const defaultDay = f.recurrencia_dia_mes || new Date(f.fecha_emision).getDate() || 15;
+    setRecurrenciaFactura(f);
+    setRecurrenciaForm({
+      activa: Boolean(f.recurrencia_activa) || true,
+      frecuencia: (f.recurrencia_frecuencia || 'MENSUAL') as any,
+      dia_mes: defaultDay,
+      duracion: (f.recurrencia_duracion || 'INFINITA') as any,
+      fecha_fin: f.recurrencia_fecha_fin ? new Date(f.recurrencia_fecha_fin).toISOString().slice(0, 10) : '',
+    });
+  };
+
+  const activeRecurringCount = useMemo(
+    () => facturas.filter((f: any) => f.es_recurrente && f.recurrencia_activa).length,
+    [facturas]
+  );
 
   // For CFDI Timbrado
   const [isTimbradoModalOpen, setIsTimbradoModalOpen] = useState(false);
@@ -711,7 +742,26 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
             </button>
           </div>
           
-          <div className="flex items-center gap-3 px-6 py-3 lg:py-0">
+          <div className="flex items-center gap-2.5 px-6 py-3 lg:py-0 flex-wrap">
+            <button
+              type="button"
+              disabled={isRunningRecurrencia}
+              onClick={async () => {
+                setIsRunningRecurrencia(true);
+                const res: any = await ejecutarFacturasRecurrentesAction();
+                setIsRunningRecurrencia(false);
+                if (res.success) {
+                  showNotification(res.message || 'Recurrencias revisadas.', 'success');
+                } else {
+                  showNotification(res.error || 'Error al revisar recurrentes', 'error');
+                }
+              }}
+              className="text-[#00015c] hover:bg-blue-50 bg-blue-50/70 border border-blue-200 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              title="Revisar y autogenerar las facturas recurrentes que correspondan hoy"
+            >
+              {isRunningRecurrencia ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Repeat className="w-3.5 h-3.5 text-[#0070c0]" />}
+              Recurrentes ({activeRecurringCount})
+            </button>
             <button onClick={handleExportCSV} className="text-slate-600 hover:text-success bg-white border border-slate-200 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors shadow-sm flex items-center gap-1.5">
               <FileSpreadsheet className="w-4 h-4" /> Excel
             </button>
@@ -800,7 +850,14 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                       className={`transition-colors group cursor-pointer ${isVencida ? 'bg-red-50/40 hover:bg-red-50/80 border-b border-red-100' : 'hover:bg-slate-50/50'}`}
                     >
                       <td className={`px-6 py-4 font-mono font-medium ${isVencida ? 'text-red-600' : 'text-primary'}`}>
-                        {f.folio}
+                        <div>{f.folio}</div>
+                        {f.es_recurrente && f.recurrencia_activa && (
+                          <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-sans font-bold">
+                            <Repeat className="w-2.5 h-2.5" />
+                            Día {f.recurrencia_dia_mes || 15} · {f.recurrencia_frecuencia || 'MENSUAL'}
+                            {f.recurrencia_total_ciclos ? ` (${f.recurrencia_ciclos_generados || 0}/${f.recurrencia_total_ciclos})` : ' · ∞'}
+                          </span>
+                        )}
                       </td>
                       <td className="px-6 py-4">
                         <p className={`font-bold ${isVencida ? 'text-red-900' : 'text-text-main'}`}>{f.cliente.nombre}</p>
@@ -841,7 +898,18 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                         {f.fecha_vencimiento ? new Date(f.fecha_vencimiento).toLocaleDateString() : '-'}
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <div className="flex justify-end gap-2">
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            onClick={(e) => openRecurrenciaModal(f, e)}
+                            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                              f.es_recurrente && f.recurrencia_activa
+                                ? 'text-indigo-600 bg-indigo-50 hover:bg-indigo-100'
+                                : 'text-slate-400 hover:text-indigo-600 hover:bg-indigo-50'
+                            }`}
+                            title={f.recurrencia_activa ? 'Editar o desactivar recurrencia automática' : 'Configurar como factura recurrente'}
+                          >
+                            <Repeat className="w-4 h-4" />
+                          </button>
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -996,10 +1064,12 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     onClick={() => {
                       setPagoFormData({
                         monto: (printData.monto_total - (printData.monto_pagado || 0)).toString(),
-                        monto_mxn: '',
+                        monto_mxn: printData.es_usa && printData.monto_mxn_estimado ? printData.monto_mxn_estimado.toString() : '',
                         fecha: new Date().toISOString().split('T')[0],
-                        metodo_pago: 'Transferencia',
-                        referencia: ''
+                        metodo_pago: printData.es_mx ? 'PayPal' : 'Transferencia',
+                        referencia: '',
+                        liquidarConComision: false,
+                        comision: '0',
                       });
                       setIsPagoModalOpen(true);
                     }}
@@ -1659,6 +1729,9 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                 monto_mxn: printData.es_usa && pagoFormData.monto_mxn ? parseFloat(pagoFormData.monto_mxn) : undefined,
                 fecha: new Date(`${pagoFormData.fecha}T12:00:00`),
                 metodo_pago: pagoFormData.metodo_pago,
+                fuente_pago: pagoFormData.metodo_pago,
+                comision: pagoFormData.liquidarConComision ? parseFloat(pagoFormData.comision) || 0 : 0,
+                liquidarConComision: pagoFormData.liquidarConComision,
                 referencia: pagoFormData.referencia
               });
               
@@ -1667,7 +1740,12 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                 setIsPagoModalOpen(false);
                 setIsModalOpen(false);
                 setEditingId(null);
-                showNotification('Pago registrado con éxito. Ingreso creado en módulo contable.', 'success');
+                showNotification(
+                  pagoFormData.liquidarConComision
+                    ? 'Factura liquidada al 100% y comisión de pasarela registrada en Contable.'
+                    : 'Pago registrado con éxito. Ingreso creado en módulo contable.',
+                  'success'
+                );
               } else {
                 showNotification(res.error || 'Error al registrar pago', 'error');
               }
@@ -1675,7 +1753,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
               
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Monto a Pagar *</label>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Monto Neto Recibido *</label>
                   <div className="relative">
                     <DollarSign className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input 
@@ -1685,7 +1763,17 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                       min="0.01"
                       max={printData.monto_total - (printData.monto_pagado || 0)}
                       value={pagoFormData.monto}
-                      onChange={e => setPagoFormData({...pagoFormData, monto: e.target.value})}
+                      onChange={e => {
+                        const val = e.target.value;
+                        const pend = Math.max(0, Number((printData.monto_total - (printData.monto_pagado || 0)).toFixed(2)));
+                        const num = parseFloat(val) || 0;
+                        const diff = num > 0 && num < pend ? Number((pend - num).toFixed(2)) : 0;
+                        setPagoFormData({
+                          ...pagoFormData,
+                          monto: val,
+                          ...(pagoFormData.liquidarConComision ? { comision: String(diff) } : {}),
+                        });
+                      }}
                       className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all font-medium"
                     />
                   </div>
@@ -1722,20 +1810,74 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Método de Pago *</label>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Fuente / Método de Pago *</label>
                 <select 
                   required
                   value={pagoFormData.metodo_pago}
                   onChange={e => setPagoFormData({...pagoFormData, metodo_pago: e.target.value})}
                   className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all font-medium bg-white"
                 >
-                  <option value="Transferencia">Transferencia</option>
-                  <option value="Efectivo">Efectivo</option>
+                  <option value="PayPal">PayPal</option>
+                  <option value="Transferencia">Transferencia SPEI / Banco</option>
+                  <option value="Stripe">Stripe</option>
+                  <option value="Mercado Pago">Mercado Pago</option>
+                  <option value="Zelle">Zelle</option>
                   <option value="Tarjeta">Tarjeta</option>
-                  <option value="Cheque">Cheque</option>
+                  <option value="Efectivo">Efectivo</option>
                   <option value="Otro">Otro</option>
                 </select>
               </div>
+
+              {/* Comisión / Retención de Pasarela (ej. PayPal) */}
+              {(() => {
+                const pend = Math.max(0, Number((printData.monto_total - (printData.monto_pagado || 0)).toFixed(2)));
+                const neto = parseFloat(pagoFormData.monto) || 0;
+                const diff = neto > 0 && neto < pend ? Number((pend - neto).toFixed(2)) : 0;
+                return (
+                  <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3 space-y-2">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pagoFormData.liquidarConComision}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setPagoFormData({
+                            ...pagoFormData,
+                            liquidarConComision: checked,
+                            comision: checked && diff > 0 ? String(diff) : pagoFormData.comision,
+                          });
+                        }}
+                        className="w-4 h-4 rounded accent-amber-600"
+                      />
+                      <span className="text-xs font-bold text-amber-950">
+                        Hubo retención / comisión ({pagoFormData.metodo_pago}) — liquidar factura al 100%
+                      </span>
+                    </label>
+                    {pagoFormData.liquidarConComision && (
+                      <div className="grid grid-cols-2 gap-2 items-center pt-1">
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-amber-900 mb-0.5">
+                            Comisión retenida
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={pagoFormData.comision}
+                            onChange={(e) => setPagoFormData({ ...pagoFormData, comision: e.target.value })}
+                            className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-mono font-bold"
+                          />
+                        </div>
+                        <div className="text-[11px] text-amber-950 leading-snug">
+                          Factura abonada: <strong>{formatCurrency(neto + (parseFloat(pagoFormData.comision) || 0))}</strong>
+                          <br />
+                          <span className="text-emerald-700 font-bold">Neto caja: {formatCurrency(neto)}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Referencia (Opcional)</label>
@@ -1762,6 +1904,181 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                   className="flex-1 px-4 py-2.5 text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl font-bold transition-colors shadow-lg shadow-emerald-600/30 disabled:opacity-70 flex items-center justify-center gap-2"
                 >
                   {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Confirmar Pago'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Configurar Recurrencia Automática */}
+      {recurrenciaFactura && (
+        <div
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[75] flex items-center justify-center p-4 animate-in fade-in print:hidden"
+          onClick={() => setRecurrenciaFactura(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 bg-gradient-to-r from-[#00015c] to-[#0070c0] text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-extrabold flex items-center gap-2">
+                  <Repeat className="w-4 h-4 text-[#58b7ff]" />
+                  Factura Recurrente Automática
+                </h3>
+                <p className="text-xs text-blue-100 mt-0.5">
+                  {recurrenciaFactura.folio} · {recurrenciaFactura.cliente?.empresa || recurrenciaFactura.cliente?.nombre} · {formatCurrency(recurrenciaFactura.monto_total)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecurrenciaFactura(null)}
+                className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setIsLoading(true);
+                const res = await configurarRecurrenciaFactura(recurrenciaFactura.id, {
+                  activa: recurrenciaForm.activa,
+                  frecuencia: recurrenciaForm.frecuencia,
+                  dia_mes: recurrenciaForm.dia_mes,
+                  duracion: recurrenciaForm.duracion,
+                  fecha_fin: recurrenciaForm.fecha_fin || null,
+                });
+                setIsLoading(false);
+                if (res.success) {
+                  setRecurrenciaFactura(null);
+                  showNotification(
+                    recurrenciaForm.activa
+                      ? `Recurrencia activada: se autogenerará cada día ${recurrenciaForm.dia_mes} (${recurrenciaForm.frecuencia}).`
+                      : 'Recurrencia desactivada. Ya no se autogenerará esta factura.',
+                    'success'
+                  );
+                } else {
+                  showNotification(res.error || 'Error al guardar recurrencia', 'error');
+                }
+              }}
+              className="p-6 space-y-4"
+            >
+              {/* Switch ON/OFF */}
+              <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <div className="text-sm font-bold text-slate-900">Autogenerar periódicamente</div>
+                  <div className="text-xs text-slate-500">
+                    Desactívalo en cualquier momento cuando el cliente termine su servicio.
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
+                  <input
+                    type="checkbox"
+                    checked={recurrenciaForm.activa}
+                    onChange={(e) => setRecurrenciaForm({ ...recurrenciaForm, activa: e.target.checked })}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-300 rounded-full peer peer-checked:bg-[#0070c0] after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-full" />
+                </label>
+              </div>
+
+              {recurrenciaForm.activa && (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Frecuencia</label>
+                      <select
+                        value={recurrenciaForm.frecuencia}
+                        onChange={(e) => setRecurrenciaForm({ ...recurrenciaForm, frecuencia: e.target.value as any })}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold bg-white"
+                      >
+                        <option value="MENSUAL">Mensual</option>
+                        <option value="QUINCENAL">Quincenal (15 y 30)</option>
+                        <option value="TRIMESTRAL">Trimestral</option>
+                        <option value="ANUAL">Anual</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Día del mes (1-31)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={31}
+                        required
+                        value={recurrenciaForm.dia_mes}
+                        onChange={(e) => setRecurrenciaForm({ ...recurrenciaForm, dia_mes: Number(e.target.value) || 15 })}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-bold font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Quick day pills */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-slate-500">Atajos:</span>
+                    {[1, 15, 30].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setRecurrenciaForm({ ...recurrenciaForm, dia_mes: d })}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer transition-colors ${
+                          recurrenciaForm.dia_mes === d
+                            ? 'bg-[#00015c] text-white border-[#00015c]'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        Día {d}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Duración de la recurrencia</label>
+                    <select
+                      value={recurrenciaForm.duracion}
+                      onChange={(e) => setRecurrenciaForm({ ...recurrenciaForm, duracion: e.target.value as any })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold bg-white"
+                    >
+                      <option value="INFINITA">Infinita (hasta que yo la apague)</option>
+                      <option value="3_MESES">Por 3 ciclos / meses</option>
+                      <option value="6_MESES">Por 6 ciclos / meses</option>
+                      <option value="12_MESES">Por 12 ciclos / meses</option>
+                      <option value="HASTA_FECHA">Hasta una fecha límite específica</option>
+                    </select>
+                  </div>
+
+                  {recurrenciaForm.duracion === 'HASTA_FECHA' && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Fecha límite</label>
+                      <input
+                        type="date"
+                        required
+                        value={recurrenciaForm.fecha_fin}
+                        onChange={(e) => setRecurrenciaForm({ ...recurrenciaForm, fecha_fin: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="flex gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setRecurrenciaFactura(null)}
+                  className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="flex-1 py-2.5 rounded-xl bg-[#00015c] hover:bg-[#0070c0] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Guardar Recurrencia'}
                 </button>
               </div>
             </form>

@@ -66,6 +66,8 @@ export async function conciliarComprobanteAction(params: {
   proyectoId?: string;
   fechaReportada?: string;
   tipoCambio?: number;
+  comisionPasarela?: number;
+  fuentePago?: string;
 }): Promise<{ success: boolean; message?: string; comprobante?: ComprobanteGastoView; error?: string }> {
   try {
     const res = await conciliarComprobante(params);
