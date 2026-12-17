@@ -173,11 +173,14 @@ export function parseCfdiXml(rawXml: string): ParsedCfdiXml | null {
 }
 
 /**
- * Determina si un CFDI fue emitido por Movida TCI (Factura CXC) o recibido de un proveedor nacional (Gasto/CXP).
+ * Determina si un CFDI fue emitido por Movida TCI / DESTILOMX (Factura CXC) o recibido de un proveedor nacional (Gasto/CXP).
  */
 export function isMovidaIssuer(cfdi: ParsedCfdiXml): boolean {
-  const configuredRfc = (process.env.MOVIDA_RFC || '').toUpperCase().trim();
-  if (configuredRfc && cfdi.emisor.rfc === configuredRfc) return true;
-  if (/MOVIDA/i.test(cfdi.emisor.nombre)) return true;
+  const configuredRfcs = (process.env.MOVIDA_RFC || 'DES170116QX1')
+    .split(',')
+    .map((r) => r.toUpperCase().trim())
+    .filter(Boolean);
+  if (configuredRfcs.includes(cfdi.emisor.rfc)) return true;
+  if (/MOVIDA|DESTILOMX|DESTILO\s*MX/i.test(cfdi.emisor.nombre)) return true;
   return false;
 }

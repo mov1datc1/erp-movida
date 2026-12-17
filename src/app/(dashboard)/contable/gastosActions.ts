@@ -59,6 +59,7 @@ export async function conciliarComprobanteAction(params: {
   comprobanteId: string;
   cuentaPorPagarId?: string;
   facturaId?: string;
+  tipo?: 'EGRESO' | 'INGRESO';
   crearMovimientoFinanciero?: boolean;
   categoria?: string;
   usuario?: string;

@@ -58,10 +58,48 @@ interface FacturaCobrarOption {
   monto_total: number;
   monto_pagado: number;
   es_usa?: boolean;
+  es_mx?: boolean;
+  requiere_cfdi?: boolean;
+  estatus_cfdi?: string | null;
+  uuid_sat?: string | null;
+  numero_usa?: number | null;
   cliente?: {
     nombre: string;
     empresa?: string | null;
   };
+}
+
+type FacturaCategoria = 'USA' | 'CFDI' | 'SIN_SELLO' | 'PREFACTURA';
+
+function getFacturaCategoria(fac: FacturaCobrarOption): FacturaCategoria {
+  if (fac.es_usa) return 'USA';
+  if (fac.requiere_cfdi || fac.uuid_sat || fac.estatus_cfdi === 'FACTURADO') return 'CFDI';
+  if (fac.es_mx) return 'SIN_SELLO';
+  return 'PREFACTURA';
+}
+
+function getFacturaBadgeLabel(cat: FacturaCategoria): string {
+  switch (cat) {
+    case 'USA':
+      return 'USA · USD';
+    case 'CFDI':
+      return 'CFDI Con Sello';
+    case 'SIN_SELLO':
+      return 'Sin Sello MX';
+    case 'PREFACTURA':
+      return 'Prefactura';
+  }
+}
+
+function getFacturaDisplayFolio(fac: FacturaCobrarOption): string {
+  // Evitar mostrar UUIDs largos de 36 caracteres en lugar del folio legible (USA-1603, MX-20261205, PRE-6317)
+  if (fac.folio && !/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(fac.folio)) {
+    return fac.folio;
+  }
+  if (fac.folio_fiscal && fac.folio_fiscal.length <= 20) {
+    return fac.folio_fiscal;
+  }
+  return fac.folio || fac.folio_fiscal || 'FAC';
 }
 
 interface ProyectoOption {
@@ -101,7 +139,9 @@ export default function AgenteGastosWhatsAppView({
 
   // Modal de Conciliación
   const [selectedComprobante, setSelectedComprobante] = useState<ComprobanteGastoView | null>(null);
+  const [tipoEditado, setTipoEditado] = useState<'EGRESO' | 'INGRESO'>('EGRESO');
   const [conciliarModo, setConciliarModo] = useState<'CXC' | 'CXP' | 'MOVIMIENTO'>('CXP');
+  const [facturaTipoFiltro, setFacturaTipoFiltro] = useState<'TODAS' | FacturaCategoria>('TODAS');
   const [selectedCxpId, setSelectedCxpId] = useState<string>('');
   const [selectedFacturaId, setSelectedFacturaId] = useState<string>('');
   const [selectedCategoria, setSelectedCategoria] = useState<string>('Honorarios y Desarrollo');
@@ -244,6 +284,8 @@ export default function AgenteGastosWhatsAppView({
 
   const handleOpenConciliarModal = (comp: ComprobanteGastoView) => {
     setSelectedComprobante(comp);
+    setTipoEditado(comp.tipo === 'INGRESO' ? 'INGRESO' : 'EGRESO');
+    setFacturaTipoFiltro('TODAS');
     setFechaReportada(comp.fecha || new Date().toISOString().split('T')[0]);
     try {
       const savedRate = window.localStorage.getItem('movida_fx_rate_usd');
@@ -252,17 +294,20 @@ export default function AgenteGastosWhatsAppView({
       setTipoCambio(comp.tipo_cambio ? String(comp.tipo_cambio) : '20.00');
     }
 
-    // Si es INGRESO, intentar cruzar primero contra una Factura (Cuenta por Cobrar CXC)
+    // Buscar factura CXC coincidente (sirve también si el usuario cambia EGRESO -> INGRESO)
+    const matchingFac = facturasCobrar.find((fac) => {
+      const pendiente = fac.monto_total - fac.monto_pagado;
+      const coincideMonto =
+        Math.abs(pendiente - comp.monto) < 5 ||
+        (comp.subtotal && Math.abs(pendiente - comp.subtotal) < 5);
+      const clientName = `${fac.cliente?.empresa || ''} ${fac.cliente?.nombre || ''}`.toLowerCase();
+      const searchStr = `${comp.pagador} ${comp.destinatario} ${comp.nota_whatsapp || ''}`.toLowerCase();
+      const token = clientName.split(/\s+/).find((w) => w.length >= 4);
+      return coincideMonto || (token && searchStr.includes(token));
+    });
+    setSelectedFacturaId(matchingFac?.id || facturasCobrar[0]?.id || '');
+
     if (comp.tipo === 'INGRESO' && facturasCobrar.length > 0) {
-      const matchingFac = facturasCobrar.find((fac) => {
-        const pendiente = fac.monto_total - fac.monto_pagado;
-        const coincideMonto = Math.abs(pendiente - comp.monto) < 5;
-        const clientName = `${fac.cliente?.empresa || ''} ${fac.cliente?.nombre || ''}`.toLowerCase();
-        const searchStr = `${comp.pagador} ${comp.destinatario} ${comp.nota_whatsapp || ''}`.toLowerCase();
-        const token = clientName.split(/\s+/).find((w) => w.length >= 4);
-        return coincideMonto || (token && searchStr.includes(token));
-      });
-      setSelectedFacturaId(matchingFac?.id || facturasCobrar[0].id);
       setSelectedCxpId(cuentasPorPagar[0]?.id || '');
       setConciliarModo('CXC');
     } else {
@@ -276,7 +321,6 @@ export default function AgenteGastosWhatsAppView({
         return coincideMonto || coincideProv;
       });
 
-      setSelectedFacturaId(facturasCobrar[0]?.id || '');
       if (matchingCxp) {
         setSelectedCxpId(matchingCxp.id);
         setConciliarModo('CXP');
@@ -297,17 +341,19 @@ export default function AgenteGastosWhatsAppView({
   const handleConfirmConciliacion = async () => {
     if (!selectedComprobante) return;
 
+    const selectedFac = facturasCobrar.find((f) => f.id === selectedFacturaId);
     const isForeign = (selectedComprobante.moneda || 'MXN').toUpperCase() !== 'MXN';
+    const needsFx = isForeign || (conciliarModo === 'CXC' && Boolean(selectedFac?.es_usa));
     const parsedRate = parseFloat(tipoCambio);
-    if (isForeign && (!Number.isFinite(parsedRate) || parsedRate <= 0)) {
+    if (needsFx && (!Number.isFinite(parsedRate) || parsedRate <= 0)) {
       setStatusMessage({
         type: 'error',
-        text: `Ingresa una tasa de cambio válida para convertir ${selectedComprobante.moneda} a MXN.`,
+        text: `Ingresa una tasa de cambio válida (MXN / ${isForeign ? selectedComprobante.moneda : 'USD'}) antes de conciliar.`,
       });
       return;
     }
 
-    if (isForeign) {
+    if (needsFx) {
       try {
         window.localStorage.setItem('movida_fx_rate_usd', String(parsedRate));
       } catch {
@@ -319,6 +365,7 @@ export default function AgenteGastosWhatsAppView({
     try {
       const res = await conciliarComprobanteAction({
         comprobanteId: selectedComprobante.id,
+        tipo: conciliarModo === 'CXC' ? 'INGRESO' : tipoEditado,
         cuentaPorPagarId: conciliarModo === 'CXP' ? selectedCxpId : undefined,
         facturaId: conciliarModo === 'CXC' ? selectedFacturaId : undefined,
         crearMovimientoFinanciero: true,
@@ -326,7 +373,7 @@ export default function AgenteGastosWhatsAppView({
         proyectoId: selectedProyectoId || undefined,
         usuario: 'Jonathan Palacios',
         fechaReportada: fechaReportada || selectedComprobante.fecha,
-        tipoCambio: isForeign ? parsedRate : undefined,
+        tipoCambio: needsFx ? parsedRate : undefined,
       });
 
       if (res.success) {
@@ -1141,14 +1188,43 @@ export default function AgenteGastosWhatsAppView({
 
       {/* Modal de Conciliación en 1 Clic */}
       {selectedComprobante && (() => {
+        const selectedFac = facturasCobrar.find((f) => f.id === selectedFacturaId);
         const isForeign = (selectedComprobante.moneda || 'MXN').toUpperCase() !== 'MXN';
+        const isUsaFactura = conciliarModo === 'CXC' && Boolean(selectedFac?.es_usa);
+        const needsFx = isForeign || isUsaFactura;
         const parsedRate = parseFloat(tipoCambio);
         const validRate = Number.isFinite(parsedRate) && parsedRate > 0;
-        const previewMxn = isForeign && validRate ? Number((selectedComprobante.monto * parsedRate).toFixed(2)) : selectedComprobante.monto;
+        const previewMxn = isForeign && validRate
+          ? Number((selectedComprobante.monto * parsedRate).toFixed(2))
+          : selectedComprobante.monto;
+        const previewUsdRef = isForeign
+          ? selectedComprobante.monto
+          : isUsaFactura && validRate
+            ? Number((selectedComprobante.monto / parsedRate).toFixed(2))
+            : null;
+
+        const filteredFacturas = facturasCobrar.filter(
+          (f) => facturaTipoFiltro === 'TODAS' || getFacturaCategoria(f) === facturaTipoFiltro
+        );
+        const facturasUsa = filteredFacturas.filter((f) => getFacturaCategoria(f) === 'USA');
+        const facturasCfdi = filteredFacturas.filter((f) => getFacturaCategoria(f) === 'CFDI');
+        const facturasSinSello = filteredFacturas.filter((f) => getFacturaCategoria(f) === 'SIN_SELLO');
+        const facturasPrefac = filteredFacturas.filter((f) => getFacturaCategoria(f) === 'PREFACTURA');
+
+        const renderFacturaOption = (fac: FacturaCobrarOption) => {
+          const pendiente = Math.max(0, fac.monto_total - fac.monto_pagado);
+          const cat = getFacturaCategoria(fac);
+          return (
+            <option key={fac.id} value={fac.id}>
+              [{getFacturaBadgeLabel(cat)}] {getFacturaDisplayFolio(fac)} · {fac.cliente?.empresa || fac.cliente?.nombre || 'Cliente'} — Saldo: $
+              {pendiente.toLocaleString('en-US', { minimumFractionDigits: 2 })} {fac.es_usa ? 'USD' : 'MXN'}
+            </option>
+          );
+        };
 
         return (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-6 shadow-2xl border border-slate-100 space-y-5 animate-in fade-in zoom-in-95 duration-200">
+          <div className="bg-white rounded-3xl max-w-xl w-full max-h-[92vh] overflow-y-auto p-6 shadow-2xl border border-slate-100 space-y-4 animate-in fade-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <span className="text-xs font-mono font-bold px-2 py-0.5 bg-slate-100 rounded text-slate-600">
@@ -1174,12 +1250,12 @@ export default function AgenteGastosWhatsAppView({
                 </span>
               </div>
               <div className="flex justify-between items-center text-xs">
-                <span className="text-slate-500">Destinatario:</span>
+                <span className="text-slate-500">Destinatario / Emisor:</span>
                 <span className="font-bold text-slate-800">{selectedComprobante.destinatario}</span>
               </div>
               <div className="flex justify-between items-center text-xs">
                 <span className="text-slate-500">Medio / Referencia:</span>
-                <span className="font-mono text-slate-700">
+                <span className="font-mono text-slate-700 truncate max-w-[280px]">
                   {selectedComprobante.medio_pago} · {selectedComprobante.referencia}
                 </span>
               </div>
@@ -1190,9 +1266,50 @@ export default function AgenteGastosWhatsAppView({
               )}
             </div>
 
+            {/* Selector editable: INGRESO vs EGRESO */}
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Tipo de movimiento (editable)
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTipoEditado('INGRESO');
+                    if (facturasCobrar.length > 0) setConciliarModo('CXC');
+                  }}
+                  className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    tipoEditado === 'INGRESO'
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-500/20'
+                      : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                  }`}
+                >
+                  <ArrowUpRight className="w-4 h-4 text-emerald-600" />
+                  INGRESO (Cobro de cliente)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTipoEditado('EGRESO');
+                    if (conciliarModo === 'CXC') {
+                      setConciliarModo(cuentasPorPagar.length > 0 ? 'CXP' : 'MOVIMIENTO');
+                    }
+                  }}
+                  className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    tipoEditado === 'EGRESO'
+                      ? 'border-rose-500 bg-rose-50 text-rose-900 ring-2 ring-rose-500/20'
+                      : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                  }`}
+                >
+                  <ArrowDownRight className="w-4 h-4 text-rose-600" />
+                  EGRESO (Gasto / Pago)
+                </button>
+              </div>
+            </div>
+
             {/* Corroborar Fecha y Tipo de Cambio (USD -> MXN) */}
             <div className="bg-blue-50/60 border border-blue-200/80 rounded-2xl p-4 space-y-3">
-              <div className={`grid gap-3 ${isForeign ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+              <div className={`grid gap-3 ${needsFx ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
                 <div>
                   <label className="block text-[11px] font-bold text-[#00015c] uppercase tracking-wider mb-1">
                     Fecha a reportar *
@@ -1206,10 +1323,10 @@ export default function AgenteGastosWhatsAppView({
                   />
                 </div>
 
-                {isForeign && (
+                {needsFx && (
                   <div>
                     <label className="block text-[11px] font-bold text-[#00015c] uppercase tracking-wider mb-1">
-                      Tipo de cambio (MXN / {selectedComprobante.moneda}) *
+                      Tipo de cambio (MXN / {isForeign ? selectedComprobante.moneda : 'USD'}) *
                     </label>
                     <input
                       type="number"
@@ -1225,12 +1342,15 @@ export default function AgenteGastosWhatsAppView({
                 )}
               </div>
 
-              {isForeign && (
+              {needsFx && (
                 <div className="flex items-center justify-between pt-2.5 border-t border-blue-200/70">
                   <div className="text-[11px] text-slate-600">
-                    <span className="block font-semibold text-[#00015c]">Se sumará en pesos (MXN)</span>
+                    <span className="block font-semibold text-[#00015c]">Se suma en cuenta global (MXN)</span>
                     <span className="text-[10px] text-slate-500">
-                      Referencia guardada: ${selectedComprobante.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })} {selectedComprobante.moneda}
+                      Referencia en dólares:{' '}
+                      {previewUsdRef !== null
+                        ? `$${previewUsdRef.toLocaleString('en-US', { minimumFractionDigits: 2 })} ${isForeign ? selectedComprobante.moneda : 'USD'}`
+                        : '—'}
                     </span>
                   </div>
                   <div className="text-right">
@@ -1252,8 +1372,11 @@ export default function AgenteGastosWhatsAppView({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button
                   type="button"
-                  onClick={() => setConciliarModo('CXC')}
-                  className={`p-3 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between ${
+                  onClick={() => {
+                    setConciliarModo('CXC');
+                    setTipoEditado('INGRESO');
+                  }}
+                  className={`p-3 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between cursor-pointer ${
                     conciliarModo === 'CXC'
                       ? 'border-[#0070c0] bg-blue-50/80 text-[#00015c] ring-2 ring-[#0070c0]/20'
                       : 'border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -1263,14 +1386,17 @@ export default function AgenteGastosWhatsAppView({
                     <Receipt className="w-4 h-4 text-[#0070c0]" /> Factura CXC
                   </span>
                   <span className="text-[10px] text-slate-500 font-normal mt-1">
-                    Marca pagada una Cuenta por Cobrar de cliente.
+                    Marca pagada una Cuenta por Cobrar (USA, CFDI o Sin Sello).
                   </span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setConciliarModo('CXP')}
-                  className={`p-3 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between ${
+                  onClick={() => {
+                    setConciliarModo('CXP');
+                    setTipoEditado('EGRESO');
+                  }}
+                  className={`p-3 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between cursor-pointer ${
                     conciliarModo === 'CXP'
                       ? 'border-emerald-600 bg-emerald-50/70 text-emerald-950 ring-2 ring-emerald-500/20'
                       : 'border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -1287,7 +1413,7 @@ export default function AgenteGastosWhatsAppView({
                 <button
                   type="button"
                   onClick={() => setConciliarModo('MOVIMIENTO')}
-                  className={`p-3 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between ${
+                  className={`p-3 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between cursor-pointer ${
                     conciliarModo === 'MOVIMIENTO'
                       ? 'border-indigo-600 bg-indigo-50/70 text-indigo-950 ring-2 ring-indigo-500/20'
                       : 'border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -1297,7 +1423,7 @@ export default function AgenteGastosWhatsAppView({
                     <CreditCard className="w-4 h-4 text-indigo-600" /> Directo
                   </span>
                   <span className="text-[10px] text-slate-500 font-normal mt-1">
-                    Registra el ingreso/egreso directo en flujo.
+                    Registra el {tipoEditado.toLowerCase()} directo en flujo contable.
                   </span>
                 </button>
               </div>
@@ -1305,13 +1431,46 @@ export default function AgenteGastosWhatsAppView({
 
             {/* Opciones según el modo */}
             {conciliarModo === 'CXC' ? (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Selecciona la Factura (Cuenta por Cobrar) a marcar pagada ({facturasCobrar.length} abiertas)
-                </label>
-                {facturasCobrar.length === 0 ? (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Selecciona la Factura a marcar pagada ({filteredFacturas.length} de {facturasCobrar.length})
+                  </label>
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        ['TODAS', 'Todas'],
+                        ['USA', 'USA · USD'],
+                        ['CFDI', 'CFDI Sello'],
+                        ['SIN_SELLO', 'Sin Sello MX'],
+                        ['PREFACTURA', 'Prefactura'],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => {
+                          setFacturaTipoFiltro(k);
+                          const nextList = facturasCobrar.filter((f) => k === 'TODAS' || getFacturaCategoria(f) === k);
+                          if (nextList.length > 0 && !nextList.some((f) => f.id === selectedFacturaId)) {
+                            setSelectedFacturaId(nextList[0].id);
+                          }
+                        }}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors cursor-pointer ${
+                          facturaTipoFiltro === k
+                            ? 'bg-[#00015c] text-white border-[#00015c]'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredFacturas.length === 0 ? (
                   <p className="text-xs text-amber-600 bg-amber-50 p-3 rounded-xl">
-                    No hay Facturas por Cobrar abiertas. Puedes registrarlo como Movimiento Directo.
+                    No hay facturas abiertas en esta categoría. Cambia el filtro o regístralo como Directo.
                   </p>
                 ) : (
                   <select
@@ -1319,16 +1478,39 @@ export default function AgenteGastosWhatsAppView({
                     onChange={(e) => setSelectedFacturaId(e.target.value)}
                     className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-[#0070c0] outline-none bg-white"
                   >
-                    {facturasCobrar.map((fac) => {
-                      const pendiente = Math.max(0, fac.monto_total - fac.monto_pagado);
-                      return (
-                        <option key={fac.id} value={fac.id}>
-                          {fac.folio_fiscal || fac.folio} · {fac.cliente?.empresa || fac.cliente?.nombre || 'Cliente'} — Saldo: $
-                          {pendiente.toLocaleString('en-US', { minimumFractionDigits: 2 })} {fac.es_usa ? 'USD' : 'MXN'}
-                        </option>
-                      );
-                    })}
+                    {facturasUsa.length > 0 && (
+                      <optgroup label={`Facturas USA en Dólares (${facturasUsa.length})`}>
+                        {facturasUsa.map(renderFacturaOption)}
+                      </optgroup>
+                    )}
+                    {facturasCfdi.length > 0 && (
+                      <optgroup label={`Facturas Con Sello Fiscal CFDI (${facturasCfdi.length})`}>
+                        {facturasCfdi.map(renderFacturaOption)}
+                      </optgroup>
+                    )}
+                    {facturasSinSello.length > 0 && (
+                      <optgroup label={`Sin Sello Fiscal / PayPal / Transferencia (${facturasSinSello.length})`}>
+                        {facturasSinSello.map(renderFacturaOption)}
+                      </optgroup>
+                    )}
+                    {facturasPrefac.length > 0 && (
+                      <optgroup label={`Prefacturas (${facturasPrefac.length})`}>
+                        {facturasPrefac.map(renderFacturaOption)}
+                      </optgroup>
+                    )}
                   </select>
+                )}
+
+                {selectedFac && (
+                  <div className="flex items-center justify-between text-[11px] bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                    <span className="font-bold text-[#00015c]">
+                      Tipo: {getFacturaBadgeLabel(getFacturaCategoria(selectedFac))} · {getFacturaDisplayFolio(selectedFac)}
+                    </span>
+                    <span className="text-slate-600 font-semibold">
+                      Saldo: ${Math.max(0, selectedFac.monto_total - selectedFac.monto_pagado).toLocaleString('en-US', { minimumFractionDigits: 2 })}{' '}
+                      {selectedFac.es_usa ? 'USD' : 'MXN'}
+                    </span>
+                  </div>
                 )}
               </div>
             ) : conciliarModo === 'CXP' ? (
@@ -1406,7 +1588,7 @@ export default function AgenteGastosWhatsAppView({
                 disabled={
                   isReconciling ||
                   !fechaReportada ||
-                  (isForeign && !validRate) ||
+                  (needsFx && !validRate) ||
                   (conciliarModo === 'CXP' && !selectedCxpId) ||
                   (conciliarModo === 'CXC' && !selectedFacturaId)
                 }

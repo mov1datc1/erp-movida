@@ -480,6 +480,7 @@ export async function conciliarComprobante(params: {
   comprobanteId: string;
   cuentaPorPagarId?: string;
   facturaId?: string;
+  tipo?: 'EGRESO' | 'INGRESO';
   crearMovimientoFinanciero?: boolean;
   categoria?: string;
   usuario?: string;
@@ -494,19 +495,52 @@ export async function conciliarComprobante(params: {
   }
 
   const comp = store.comprobantes[index];
+  // Permitir corregir INGRESO / EGRESO manualmente antes de conciliar
+  if (params.tipo === 'INGRESO' || params.tipo === 'EGRESO') {
+    comp.tipo = params.tipo;
+  } else if (params.facturaId) {
+    comp.tipo = 'INGRESO';
+  }
+
   const fechaStr = params.fechaReportada?.trim() || comp.fecha || getTodayMexicoDate();
   const fechaDate = new Date(`${fechaStr}T12:00:00Z`);
   const isForeignCurrency = (comp.moneda || 'MXN').toUpperCase() !== 'MXN';
-  const rate = isForeignCurrency ? Number(params.tipoCambio) : 1;
+  const parsedRate = Number(params.tipoCambio);
 
-  if (isForeignCurrency && (!Number.isFinite(rate) || rate <= 0)) {
-    throw new Error(`Indica un tipo de cambio válido (MXN por ${comp.moneda}) antes de conciliar.`);
+  let facturaTarget: Awaited<ReturnType<typeof prisma.factura.findUnique<{ where: { id: string }; include: { cliente: true } }>>> = null;
+  if (params.facturaId) {
+    facturaTarget = await prisma.factura.findUnique({
+      where: { id: params.facturaId },
+      include: { cliente: true },
+    });
+    if (!facturaTarget) throw new Error('La factura (Cuenta por Cobrar) seleccionada no existe.');
   }
 
-  const montoMxn = isForeignCurrency ? Number((comp.monto * rate).toFixed(2)) : comp.monto;
-  const fxTag = isForeignCurrency
-    ? ` [Ref: $${comp.monto.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${comp.moneda} @ TC ${rate}]`
-    : '';
+  const requiresFxRate = isForeignCurrency || Boolean(facturaTarget?.es_usa);
+  const rate = requiresFxRate ? parsedRate : 1;
+
+  if (requiresFxRate && (!Number.isFinite(rate) || rate <= 0)) {
+    throw new Error(
+      `Indica un tipo de cambio válido (MXN por ${isForeignCurrency ? comp.moneda : 'USD'}) antes de conciliar.`
+    );
+  }
+
+  // Calcular monto en MXN (para libro contable global en pesos) y referencia USD
+  let montoMxn = comp.monto;
+  let montoUsdRef: number | null = null;
+  if (isForeignCurrency) {
+    montoMxn = Number((comp.monto * rate).toFixed(2));
+    montoUsdRef = comp.monto;
+  } else if (facturaTarget?.es_usa) {
+    // Pago llegó en MXN para una factura USA en USD: MXN es comp.monto, USD ref = comp.monto / rate
+    montoMxn = comp.monto;
+    montoUsdRef = Number((comp.monto / rate).toFixed(2));
+  }
+
+  const fxTag =
+    montoUsdRef !== null
+      ? ` [Ref: $${montoUsdRef.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${isForeignCurrency ? comp.moneda : 'USD'} @ TC ${rate}]`
+      : '';
 
   let cuentaPorPagarFolio: string | undefined;
   let facturaFolio: string | undefined;
@@ -515,19 +549,15 @@ export async function conciliarComprobante(params: {
   let movimientoId: string | undefined;
   const esFiscal = comp.origen_fiscal === 'NACIONAL_CFDI';
 
-  // 1. Conciliar contra Factura / Cuenta por Cobrar (CXC — ej. pago de cliente Cote France recibido por WhatsApp)
-  if (params.facturaId) {
-    const factura = await prisma.factura.findUnique({
-      where: { id: params.facturaId },
-      include: { cliente: true },
-    });
-
-    if (!factura) throw new Error('La factura (Cuenta por Cobrar) seleccionada no existe.');
-
-    facturaFolio = factura.folio_fiscal || factura.folio;
+  // 1. Conciliar contra Factura / Cuenta por Cobrar (CXC — USA USD, CFDI con sello, MX sin sello o Prefactura)
+  if (facturaTarget) {
+    const factura = facturaTarget;
+    facturaFolio = factura.folio;
     proveedorNombre = factura.cliente?.empresa || factura.cliente?.nombre;
 
-    const montoAplicadoFactura = factura.es_usa && isForeignCurrency ? comp.monto : montoMxn;
+    const montoAplicadoFactura = factura.es_usa
+      ? (isForeignCurrency ? comp.monto : montoUsdRef ?? comp.monto)
+      : montoMxn;
     const nuevoMontoPagado = Number(((factura.monto_pagado || 0) + montoAplicadoFactura).toFixed(2));
     const nuevoEstatus = nuevoMontoPagado >= factura.monto_total - 0.5 ? 'PAGADA' : 'PAGADA_PARCIALMENTE';
 
@@ -547,6 +577,7 @@ export async function conciliarComprobante(params: {
       data: {
         monto_pagado: nuevoMontoPagado,
         estatus: nuevoEstatus,
+        ...(factura.es_usa ? { monto_mxn_estimado: montoMxn } : {}),
       },
     });
 
@@ -556,7 +587,7 @@ export async function conciliarComprobante(params: {
           fecha: fechaDate,
           descripcion: `[Cobro ${comp.folio}] ${factura.cliente?.empresa || factura.cliente?.nombre} · Factura ${facturaFolio}${fxTag}`,
           monto: montoMxn,
-          monto_usd: isForeignCurrency ? comp.monto : null,
+          monto_usd: montoUsdRef,
           tipo_flujo: 'OPERATIVO',
           sentido: 'INGRESO',
           origen: `${comp.medio_pago} - ${comp.banco || 'Bancos'}`,
@@ -628,7 +659,7 @@ export async function conciliarComprobante(params: {
           fecha: fechaDate,
           descripcion: `[Pago ${comp.folio}] ${comp.resumen_ejecutivo}${fxTag} (CXP: ${cxp.folio})`,
           monto: montoMxn,
-          monto_usd: isForeignCurrency ? comp.monto : null,
+          monto_usd: montoUsdRef,
           tipo_flujo: 'OPERATIVO',
           sentido: comp.tipo === 'INGRESO' ? 'INGRESO' : 'EGRESO',
           origen: `${comp.medio_pago} - ${comp.banco || 'Bancos'}`,
@@ -652,7 +683,7 @@ export async function conciliarComprobante(params: {
         fecha: fechaDate,
         descripcion: `[Buzón ${comp.folio}] ${comp.resumen_ejecutivo}${fxTag}`,
         monto: montoMxn,
-        monto_usd: isForeignCurrency ? comp.monto : null,
+        monto_usd: montoUsdRef,
         tipo_flujo: 'OPERATIVO',
         sentido: comp.tipo === 'INGRESO' ? 'INGRESO' : 'EGRESO',
         origen: `${comp.medio_pago} - ${comp.banco || 'WhatsApp Buzón'}`,
@@ -668,8 +699,8 @@ export async function conciliarComprobante(params: {
   // Actualizar estado, fecha confirmada y conversión en el comprobante
   comp.fecha = fechaStr;
   comp.monto_mxn = montoMxn;
-  if (isForeignCurrency) {
-    comp.monto_usd = comp.monto;
+  if (montoUsdRef !== null) {
+    comp.monto_usd = montoUsdRef;
     comp.tipo_cambio = rate;
   }
   comp.estado = 'CONCILIADO';
@@ -689,9 +720,9 @@ export async function conciliarComprobante(params: {
   return {
     success: true,
     message: facturaFolio
-      ? `Cobro ${comp.folio} aplicado a Factura ${facturaFolio} ($${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN).`
-      : isForeignCurrency
-        ? `Comprobante ${comp.folio} conciliado: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN (Ref: $${comp.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })} ${comp.moneda} @ TC ${rate}).`
+      ? `Cobro ${comp.folio} aplicado a Factura ${facturaFolio} ($${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}).`
+      : montoUsdRef !== null
+        ? `Comprobante ${comp.folio} conciliado: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}.`
         : `Comprobante ${comp.folio} conciliado exitosamente por $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`,
     comprobante: comp,
   };
