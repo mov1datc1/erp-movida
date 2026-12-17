@@ -2,7 +2,7 @@
 
 Este documento conserva las decisiones estables del programa de agentes. Debe leerse junto con [`HANDOFF_ACTUAL.md`](./HANDOFF_ACTUAL.md) al comenzar una sesión nueva.
 
-Última revisión: **2026-10-04**.
+Última revisión: **2026-12-17**.
 
 ## KI-001 — Visión del producto
 
@@ -85,9 +85,12 @@ El correo `edgar.jaen@movidatci.com` **no existe**. Solo puede aparecer en códi
 - `mail.movidatci.com` presentó timeouts desde Vercel y no es el host operativo elegido.
 - La aceptación SMTP no equivale necesariamente a entrega en bandeja; deben conservarse `Message-ID`, destinatarios aceptados/rechazados y respuesta del servidor.
 
-## KI-008 — WhatsApp
+## KI-008 — WhatsApp y Emisor Fiscal
 
-WhatsApp será un buzón transversal para soporte, gastos, ingresos, marketing y otros procesos. Se usará un número nuevo de WhatsApp Business y la Cloud API oficial de Meta. La línea todavía no ha sido adquirida, por lo que esta integración permanece pendiente.
+- **WhatsApp Cloud API en producción:** Línea oficial `+52 33 2164 8232` (**Movidatci finanzas**, `Phone Number ID: 1569795459548952`, WABA `2100935273942617`) conectada a la app `Movida ERP` (`1437494861112257`, Publicada) con **Token Permanente System User** (`expires_at: 0`).
+- **Skill global reutilizable:** `movida-whatsapp-ai-agent` en `Movida-Factory/.agents/skills/movida-whatsapp-ai-agent/`.
+- **Emisor fiscal MX (Aspel / Facturapi):** Razón social **`DESTILOMX`**, RFC **`DES170116QX1`** (reconocido automáticamente en `src/lib/fiscal/cfdiParser.ts` para separar facturas emitidas CXC de CFDI de proveedores nacionales).
+- **Supabase Serverless:** Siempre operar runtime en **Transaction Pooler (puerto `6543`)** en `src/lib/prisma.ts` para evitar `EMAXCONNSESSION` ante ráfagas simultáneas de webhooks.
 
 ## KI-009 — Orden de construcción
 
