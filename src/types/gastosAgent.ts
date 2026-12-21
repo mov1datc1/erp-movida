@@ -48,6 +48,7 @@ export interface ComprobanteGastoView {
   estado: EstadoComprobanteGasto;
   confianza: number;
   waMessageId?: string;
+  
   email_uid?: string;
 
   // Datos Fiscales / Contador (Nacionales CFDI vs Internacionales)
@@ -60,9 +61,16 @@ export interface ComprobanteGastoView {
   url_pdf?: string;
   url_xml?: string;
 
+  // Sugerencia proactiva del Agente para CXP Recurrente (suscripciones / gastos fijos)
+  sugerir_cxp_recurrente?: boolean;
+  motivo_recurrencia?: string;
+  frecuencia_sugerida?: 'MENSUAL' | 'QUINCENAL' | 'TRIMESTRAL' | 'ANUAL';
+  dia_sugerido?: number;
+
   // Conciliación
   cuenta_por_pagar_id?: string;
   cuenta_por_pagar_folio?: string;
+  cxp_recurrente_creada?: boolean;
   factura_id?: string;
   factura_folio?: string;
   movimiento_financiero_id?: string;

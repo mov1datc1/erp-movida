@@ -68,11 +68,24 @@ export async function conciliarComprobanteAction(params: {
   tipoCambio?: number;
   comisionPasarela?: number;
   fuentePago?: string;
+  crearCxpNueva?: {
+    proveedorNombre: string;
+    proveedorId?: string;
+    descripcion?: string;
+    categoria?: string;
+    esRecurrente: boolean;
+    frecuencia?: 'MENSUAL' | 'QUINCENAL' | 'TRIMESTRAL' | 'ANUAL';
+    diaMes?: number;
+    duracion?: 'INFINITA' | '3_MESES' | '6_MESES' | '12_MESES' | 'HASTA_FECHA';
+    fechaFin?: string | null;
+    generarProximoCicloAhora?: boolean;
+  };
 }): Promise<{ success: boolean; message?: string; comprobante?: ComprobanteGastoView; error?: string }> {
   try {
     const res = await conciliarComprobante(params);
     revalidatePath('/contable');
     revalidatePath('/crm/facturacion');
+    revalidatePath('/cuentas-por-pagar');
     revalidatePath('/oficina-virtual');
     return { success: true, message: res.message, comprobante: res.comprobante };
   } catch (error: any) {

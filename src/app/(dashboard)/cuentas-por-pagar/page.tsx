@@ -2,6 +2,8 @@ import React from 'react';
 import { prisma } from '@/lib/prisma';
 import { CuentasPorPagarClient } from './CuentasPorPagarClient';
 
+export const dynamic = 'force-dynamic';
+
 export default async function CuentasPorPagarPage() {
   let cuentas: any[] = [];
   let proveedores: any[] = [];

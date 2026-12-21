@@ -5,6 +5,12 @@ import {
   ExtraccionComprobante,
   GastosBuzonStore,
 } from '@/types/gastosAgent';
+import {
+  detectRecurringPayableCandidate,
+  type DuracionRecurrenciaCxp,
+  type FrecuenciaRecurrenciaCxp,
+} from '@/lib/fiscal/recurringPayablesUtils';
+import { createNextCyclePayableFromTemplate } from '@/lib/fiscal/recurringPayables';
 
 const INTEGRACION_PROVEEDOR = 'GASTOS_WHATSAPP_BUZON';
 
@@ -456,6 +462,14 @@ export async function registrarComprobantesExtraidos(params: {
         creadoEn: new Date().toISOString(),
       };
 
+      const recSuggestion = detectRecurringPayableCandidate(item, store.comprobantes);
+      if (recSuggestion?.sugerir) {
+        item.sugerir_cxp_recurrente = true;
+        item.motivo_recurrencia = recSuggestion.motivo;
+        item.frecuencia_sugerida = recSuggestion.frecuencia;
+        item.dia_sugerido = recSuggestion.diaMes;
+      }
+
       nuevos.push(item);
     }
 
@@ -489,6 +503,18 @@ export async function conciliarComprobante(params: {
   tipoCambio?: number;
   comisionPasarela?: number;
   fuentePago?: string;
+  crearCxpNueva?: {
+    proveedorNombre: string;
+    proveedorId?: string;
+    descripcion?: string;
+    categoria?: string;
+    esRecurrente: boolean;
+    frecuencia?: FrecuenciaRecurrenciaCxp;
+    diaMes?: number;
+    duracion?: DuracionRecurrenciaCxp;
+    fechaFin?: string | null;
+    generarProximoCicloAhora?: boolean;
+  };
 }): Promise<{ success: boolean; message: string; comprobante: ComprobanteGastoView }> {
   const store = await getGastosStore();
   const index = store.comprobantes.findIndex(c => c.id === params.comprobanteId);
@@ -544,7 +570,11 @@ export async function conciliarComprobante(params: {
       ? ` [Ref: $${montoUsdRef.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${isForeignCurrency ? comp.moneda : 'USD'} @ TC ${rate}]`
       : '';
 
+  let cuentaPorPagarIdFinal: string | undefined = params.cuentaPorPagarId;
   let cuentaPorPagarFolio: string | undefined;
+  let cxpRecurrenteCreada = false;
+  let nextCycleFolio: string | undefined;
+  let nextCycleDueIso: string | undefined;
   let facturaFolio: string | undefined;
   let proveedorId: string | undefined;
   let proveedorNombre: string | undefined;
@@ -712,6 +742,137 @@ export async function conciliarComprobante(params: {
         data: { movimiento_id: mov.id },
       });
     }
+  } else if (params.crearCxpNueva) {
+    // 2.5 Crear una NUEVA Cuenta por Pagar (opcionalmente Recurrente / Suscripción) y dejarla PAGADA en este ciclo
+    const cfg = params.crearCxpNueva;
+    const provClean = (cfg.proveedorNombre || comp.proveedor_nombre || comp.destinatario || 'Proveedor').trim();
+
+    let proveedor = cfg.proveedorId
+      ? await prisma.proveedor.findUnique({ where: { id: cfg.proveedorId } })
+      : null;
+
+    if (!proveedor) {
+      proveedor = await prisma.proveedor.findFirst({
+        where: {
+          OR: [
+            { nombre: { equals: provClean, mode: 'insensitive' } },
+            { empresa: { equals: provClean, mode: 'insensitive' } },
+          ],
+        },
+      });
+    }
+
+    if (!proveedor) {
+      proveedor = await prisma.proveedor.create({
+        data: {
+          nombre: provClean,
+          empresa: provClean,
+          rfc: comp.rfc_emisor || undefined,
+          notas: cfg.esRecurrente
+            ? `Proveedor creado automáticamente desde Buzón Financiero (${comp.folio}) como suscripción/pago recurrente.`
+            : `Proveedor creado desde Buzón Financiero (${comp.folio}).`,
+        },
+      });
+    }
+
+    proveedorId = proveedor.id;
+    proveedorNombre = proveedor.nombre;
+
+    const ciclosMap: Record<string, number | null> = {
+      INFINITA: null,
+      '3_MESES': 3,
+      '6_MESES': 6,
+      '12_MESES': 12,
+      HASTA_FECHA: null,
+    };
+    const freq = cfg.frecuencia || 'MENSUAL';
+    const dur = cfg.duracion || 'INFINITA';
+    const diaMes = Math.min(31, Math.max(1, Number(cfg.diaMes) || Number(fechaStr.slice(8, 10)) || 15));
+    const totalCiclos = ciclosMap[dur] ?? null;
+    const cxpFolio = `CXP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const categoriaFinal = cfg.categoria || params.categoria || 'Suscripciones SaaS e IA';
+    const descFinal = (cfg.descripcion || comp.resumen_ejecutivo || `Pago a ${provClean}`).trim();
+
+    const nuevaCxp = await prisma.cuentaPorPagar.create({
+      data: {
+        folio: cxpFolio,
+        fecha_emision: fechaDate,
+        fecha_vencimiento: fechaDate,
+        monto_total: montoMxn,
+        monto_pagado: montoMxn,
+        descripcion: descFinal,
+        categoria: categoriaFinal,
+        estatus: 'PAGADA',
+        proveedor_id: proveedor.id,
+        proyecto_id: params.proyectoId || null,
+        moneda: isForeignCurrency ? (comp.moneda || 'USD').toUpperCase() : 'MXN',
+        monto_usd: montoUsdRef,
+        medio_pago_habitual: [comp.medio_pago, comp.banco].filter(Boolean).join(' · ') || 'Transferencia',
+        es_recurrente: Boolean(cfg.esRecurrente),
+        recurrencia_activa: Boolean(cfg.esRecurrente),
+        recurrencia_frecuencia: cfg.esRecurrente ? freq : null,
+        recurrencia_dia_mes: cfg.esRecurrente ? diaMes : null,
+        recurrencia_duracion: cfg.esRecurrente ? dur : null,
+        recurrencia_total_ciclos: cfg.esRecurrente ? totalCiclos : null,
+        recurrencia_fecha_fin:
+          cfg.esRecurrente && dur === 'HASTA_FECHA' && cfg.fechaFin
+            ? new Date(`${cfg.fechaFin}T23:59:59-06:00`)
+            : null,
+        recurrencia_ultima_generacion: cfg.esRecurrente ? fechaDate : null,
+      },
+    });
+
+    cuentaPorPagarIdFinal = nuevaCxp.id;
+    cuentaPorPagarFolio = nuevaCxp.folio;
+    cxpRecurrenteCreada = Boolean(cfg.esRecurrente);
+
+    const pagoParcial = await prisma.pagoParcial.create({
+      data: {
+        cuenta_por_pagar_id: nuevaCxp.id,
+        monto: montoMxn,
+        fecha: fechaDate,
+        metodo_pago: comp.medio_pago || 'Transferencia',
+        referencia: `${comp.referencia || comp.folio}${fxTag}`,
+      },
+    });
+
+    if (params.crearMovimientoFinanciero !== false) {
+      const mov = await prisma.movimientoFinanciero.create({
+        data: {
+          fecha: fechaDate,
+          descripcion: `[Pago ${comp.folio}] ${descFinal}${fxTag} (CXP: ${nuevaCxp.folio}${cfg.esRecurrente ? ' · Recurrente' : ''})`,
+          monto: montoMxn,
+          monto_usd: montoUsdRef,
+          tipo_flujo: 'OPERATIVO',
+          sentido: 'EGRESO',
+          origen: `${comp.medio_pago}${comp.banco ? ` - ${comp.banco}` : ''}`,
+          categoria_egreso: categoriaFinal,
+          proyecto_id: params.proyectoId || null,
+          es_fiscal: esFiscal,
+        },
+      });
+      movimientoId = mov.id;
+
+      await prisma.pagoParcial.update({
+        where: { id: pagoParcial.id },
+        data: { movimiento_id: mov.id },
+      });
+    }
+
+    // Si el usuario dejó activada la programación del próximo ciclo, crear de una vez la CXP PENDIENTE del próximo mes
+    if (cfg.esRecurrente && cfg.generarProximoCicloAhora !== false) {
+      const nextRes = await createNextCyclePayableFromTemplate({
+        templateId: nuevaCxp.id,
+        baseDateIso: fechaStr,
+        triggeredBy: `Conciliación ${comp.folio} (${params.usuario || 'ERP'})`,
+      });
+      if (nextRes.created && nextRes.cuenta) {
+        nextCycleFolio = nextRes.cuenta.folio;
+        nextCycleDueIso = nextRes.cuenta.fecha_vencimiento
+          ? nextRes.cuenta.fecha_vencimiento.toISOString().slice(0, 10)
+          : undefined;
+      }
+    }
   } else {
     // 3. Conciliar como Movimiento Financiero directo (en MXN + referencia en USD)
     const mov = await prisma.movimientoFinanciero.create({
@@ -742,8 +903,9 @@ export async function conciliarComprobante(params: {
   comp.estado = 'CONCILIADO';
   comp.conciliadoEn = new Date().toISOString();
   comp.conciliadoPor = params.usuario || 'Jonathan Palacios';
-  comp.cuenta_por_pagar_id = params.cuentaPorPagarId;
+  comp.cuenta_por_pagar_id = cuentaPorPagarIdFinal;
   comp.cuenta_por_pagar_folio = cuentaPorPagarFolio;
+  comp.cxp_recurrente_creada = cxpRecurrenteCreada || undefined;
   comp.factura_id = params.facturaId;
   comp.factura_folio = facturaFolio;
   comp.proveedor_id = proveedorId;
@@ -757,9 +919,11 @@ export async function conciliarComprobante(params: {
     success: true,
     message: facturaFolio
       ? `Cobro ${comp.folio} aplicado a Factura ${facturaFolio} ($${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}).`
-      : montoUsdRef !== null
-        ? `Comprobante ${comp.folio} conciliado: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}.`
-        : `Comprobante ${comp.folio} conciliado exitosamente por $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`,
+      : cxpRecurrenteCreada
+        ? `Comprobante ${comp.folio} registrado como CXP Recurrente (${cuentaPorPagarFolio} pagada${nextCycleFolio ? ` · próximo cobro ${nextCycleFolio} programado para ${nextCycleDueIso}` : ''}).`
+        : montoUsdRef !== null
+          ? `Comprobante ${comp.folio} conciliado: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}.`
+          : `Comprobante ${comp.folio} conciliado exitosamente por $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`,
     comprobante: comp,
   };
 }

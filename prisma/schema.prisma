@@ -529,6 +529,23 @@ model CuentaPorPagar {
   proyecto_id       String?
   proyecto          Proyecto?     @relation(fields: [proyecto_id], references: [id], onDelete: SetNull)
 
+  // Moneda / suscripciones internacionales y medio de pago habitual
+  moneda                        String    @default("MXN") // MXN | USD
+  monto_usd                     Float?    // Referencia USD para suscripciones SaaS / Cloud
+  medio_pago_habitual           String?   // Tarjeta Mercado Pago, SPEI, Zelle, PayPal
+
+  // Recurrencia automática de Cuentas por Pagar (Suscripciones, Hosting, Renta, Proveedores fijos)
+  es_recurrente                 Boolean   @default(false)
+  recurrencia_activa            Boolean   @default(false)
+  recurrencia_frecuencia        String?   // MENSUAL | QUINCENAL | TRIMESTRAL | ANUAL
+  recurrencia_dia_mes           Int?      // Día del mes (1-31)
+  recurrencia_duracion          String?   // INFINITA | 3_MESES | 6_MESES | 12_MESES | HASTA_FECHA
+  recurrencia_total_ciclos      Int?      // null = infinita
+  recurrencia_ciclos_generados  Int       @default(0)
+  recurrencia_fecha_fin         DateTime?
+  recurrencia_ultima_generacion DateTime?
+  cuenta_origen_id              String?   // ID de la CXP plantilla si fue autogenerada
+
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 }

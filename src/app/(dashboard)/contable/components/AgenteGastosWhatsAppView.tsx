@@ -29,6 +29,7 @@ import {
   FileText,
   Globe,
   Receipt,
+  Repeat,
 } from 'lucide-react';
 import { ComprobanteGastoView, GastosBuzonStore } from '@/types/gastosAgent';
 import {
@@ -39,6 +40,12 @@ import {
   syncImapFinanceAction,
 } from '../gastosActions';
 import type { ImapFinanceSyncResult } from '@/lib/fiscal/imapFinanceSync';
+import {
+  computeNextCycleDueDate,
+  detectRecurringPayableCandidate,
+  type DuracionRecurrenciaCxp,
+  type FrecuenciaRecurrenciaCxp,
+} from '@/lib/fiscal/recurringPayablesUtils';
 
 interface CuentaPorPagarOption {
   id: string;
@@ -140,7 +147,7 @@ export default function AgenteGastosWhatsAppView({
   // Modal de Conciliación
   const [selectedComprobante, setSelectedComprobante] = useState<ComprobanteGastoView | null>(null);
   const [tipoEditado, setTipoEditado] = useState<'EGRESO' | 'INGRESO'>('EGRESO');
-  const [conciliarModo, setConciliarModo] = useState<'CXC' | 'CXP' | 'MOVIMIENTO'>('CXP');
+  const [conciliarModo, setConciliarModo] = useState<'CXC' | 'CXP' | 'NUEVA_CXP' | 'MOVIMIENTO'>('CXP');
   const [facturaTipoFiltro, setFacturaTipoFiltro] = useState<'TODAS' | FacturaCategoria>('TODAS');
   const [selectedCxpId, setSelectedCxpId] = useState<string>('');
   const [selectedFacturaId, setSelectedFacturaId] = useState<string>('');
@@ -152,6 +159,17 @@ export default function AgenteGastosWhatsAppView({
   const [comisionPasarela, setComisionPasarela] = useState<string>('0');
   const [fuentePagoCxc, setFuentePagoCxc] = useState<string>('PayPal');
   const [isReconciling, setIsReconciling] = useState(false);
+
+  // Configuración para crear Nueva CXP / CXP Recurrente desde el buzón
+  const [nuevaCxpProveedor, setNuevaCxpProveedor] = useState<string>('');
+  const [nuevaCxpDesc, setNuevaCxpDesc] = useState<string>('');
+  const [nuevaCxpRecurrente, setNuevaCxpRecurrente] = useState<boolean>(true);
+  const [nuevaCxpFrecuencia, setNuevaCxpFrecuencia] = useState<FrecuenciaRecurrenciaCxp>('MENSUAL');
+  const [nuevaCxpDiaMes, setNuevaCxpDiaMes] = useState<number>(15);
+  const [nuevaCxpDuracion, setNuevaCxpDuracion] = useState<DuracionRecurrenciaCxp>('INFINITA');
+  const [nuevaCxpFechaFin, setNuevaCxpFechaFin] = useState<string>('');
+  const [nuevaCxpProgramarProximo, setNuevaCxpProgramarProximo] = useState<boolean>(true);
+  const [nuevaCxpSugerenciaMotivo, setNuevaCxpSugerenciaMotivo] = useState<string | null>(null);
 
   // Sincronización IMAP + Paquete Contador
   const [isSyncingImap, setIsSyncingImap] = useState(false);
@@ -331,6 +349,25 @@ export default function AgenteGastosWhatsAppView({
       setComisionPasarela('0');
     }
 
+    const recSuggestion = detectRecurringPayableCandidate(comp, store.comprobantes);
+    const defaultDay =
+      comp.dia_sugerido ||
+      recSuggestion?.diaMes ||
+      (comp.fecha && /^\d{4}-\d{2}-\d{2}/.test(comp.fecha) ? Number(comp.fecha.slice(8, 10)) : new Date().getDate());
+
+    setNuevaCxpProveedor(comp.proveedor_nombre || recSuggestion?.proveedorSugerido || comp.destinatario || '');
+    setNuevaCxpDesc(comp.resumen_ejecutivo || `Pago a ${comp.destinatario}`);
+    setNuevaCxpRecurrente(true);
+    setNuevaCxpFrecuencia(comp.frecuencia_sugerida || recSuggestion?.frecuencia || 'MENSUAL');
+    setNuevaCxpDiaMes(defaultDay);
+    setNuevaCxpDuracion('INFINITA');
+    setNuevaCxpFechaFin('');
+    setNuevaCxpProgramarProximo(true);
+    setNuevaCxpSugerenciaMotivo(comp.motivo_recurrencia || recSuggestion?.motivo || null);
+    if (recSuggestion?.categoriaSugerida) {
+      setSelectedCategoria(recSuggestion.categoriaSugerida);
+    }
+
     if (comp.tipo === 'INGRESO' && facturasCobrar.length > 0) {
       setSelectedCxpId(cuentasPorPagar[0]?.id || '');
       setConciliarModo('CXC');
@@ -339,18 +376,23 @@ export default function AgenteGastosWhatsAppView({
       const matchingCxp = cuentasPorPagar.find((cxp) => {
         const pendiente = cxp.monto_total - cxp.monto_pagado;
         const coincideMonto = Math.abs(pendiente - comp.monto) < 1;
+        const provToken = (comp.proveedor_nombre || comp.destinatario || '').toLowerCase().split(/\s+/)[0];
         const coincideProv =
-          comp.proveedor_nombre &&
-          cxp.proveedor?.nombre?.toLowerCase().includes(comp.proveedor_nombre.toLowerCase());
+          provToken.length >= 4 &&
+          cxp.proveedor?.nombre?.toLowerCase().includes(provToken);
         return coincideMonto || coincideProv;
       });
 
       if (matchingCxp) {
         setSelectedCxpId(matchingCxp.id);
         setConciliarModo('CXP');
+      } else if (comp.sugerir_cxp_recurrente || recSuggestion?.sugerir) {
+        // Proponer proactivamente registrarla como Nueva CXP Recurrente
+        setSelectedCxpId(cuentasPorPagar[0]?.id || '');
+        setConciliarModo('NUEVA_CXP');
       } else {
         setSelectedCxpId(cuentasPorPagar[0]?.id || '');
-        setConciliarModo(cuentasPorPagar.length > 0 ? 'CXP' : 'MOVIMIENTO');
+        setConciliarModo(cuentasPorPagar.length > 0 ? 'CXP' : 'NUEVA_CXP');
       }
     }
 
@@ -389,7 +431,7 @@ export default function AgenteGastosWhatsAppView({
     try {
       const res = await conciliarComprobanteAction({
         comprobanteId: selectedComprobante.id,
-        tipo: conciliarModo === 'CXC' ? 'INGRESO' : tipoEditado,
+        tipo: conciliarModo === 'CXC' ? 'INGRESO' : conciliarModo === 'CXP' || conciliarModo === 'NUEVA_CXP' ? 'EGRESO' : tipoEditado,
         cuentaPorPagarId: conciliarModo === 'CXP' ? selectedCxpId : undefined,
         facturaId: conciliarModo === 'CXC' ? selectedFacturaId : undefined,
         crearMovimientoFinanciero: true,
@@ -401,6 +443,20 @@ export default function AgenteGastosWhatsAppView({
         comisionPasarela:
           conciliarModo === 'CXC' && liquidarConComision ? parseFloat(comisionPasarela) || 0 : undefined,
         fuentePago: conciliarModo === 'CXC' ? fuentePagoCxc : undefined,
+        crearCxpNueva:
+          conciliarModo === 'NUEVA_CXP'
+            ? {
+                proveedorNombre: nuevaCxpProveedor.trim() || selectedComprobante.destinatario,
+                descripcion: nuevaCxpDesc.trim() || selectedComprobante.resumen_ejecutivo,
+                categoria: selectedCategoria,
+                esRecurrente: nuevaCxpRecurrente,
+                frecuencia: nuevaCxpFrecuencia,
+                diaMes: nuevaCxpDiaMes,
+                duracion: nuevaCxpDuracion,
+                fechaFin: nuevaCxpDuracion === 'HASTA_FECHA' ? nuevaCxpFechaFin || null : null,
+                generarProximoCicloAhora: nuevaCxpRecurrente ? nuevaCxpProgramarProximo : false,
+              }
+            : undefined,
       });
 
       if (res.success) {
@@ -1142,6 +1198,40 @@ export default function AgenteGastosWhatsAppView({
                       </span>
                     </div>
 
+                    {/* Sugerencia proactiva del Agente para convertir en CXP Recurrente */}
+                    {!esConciliado && !esDescartado && esEgreso && (() => {
+                      const recSug = detectRecurringPayableCandidate(comp, store.comprobantes);
+                      const motivo = comp.motivo_recurrencia || recSug?.motivo;
+                      const dia = comp.dia_sugerido || recSug?.diaMes;
+                      const freq = comp.frecuencia_sugerida || recSug?.frecuencia || 'MENSUAL';
+                      if (!comp.sugerir_cxp_recurrente && !recSug?.sugerir) return null;
+                      return (
+                        <div className="mt-2 flex items-center justify-between gap-2 bg-gradient-to-r from-[#00015c]/[0.05] to-[#0070c0]/[0.08] border border-[#0070c0]/25 rounded-xl px-2.5 py-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Repeat className="w-3.5 h-3.5 text-[#0070c0] shrink-0" />
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-extrabold text-[#00015c] block leading-tight">
+                                Agente propone: CXP Recurrente (Día {dia} · {freq})
+                              </span>
+                              <span className="text-[10px] text-slate-600 truncate block">{motivo}</span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleOpenConciliarModal(comp);
+                              setConciliarModo('NUEVA_CXP');
+                              setTipoEditado('EGRESO');
+                              setNuevaCxpRecurrente(true);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[#00015c] hover:bg-[#0070c0] text-white text-[10px] font-bold shrink-0 cursor-pointer transition-colors"
+                          >
+                            Programar
+                          </button>
+                        </div>
+                      );
+                    })()}
+
                     {/* Información de conciliación previa si ya ocurrió */}
                     {esConciliado && (
                       <div className="bg-emerald-50/80 border border-emerald-200 p-2 rounded-xl text-[11px] text-emerald-900 mt-2">
@@ -1150,7 +1240,7 @@ export default function AgenteGastosWhatsAppView({
                           {comp.factura_folio
                             ? `Cobro aplicado a Factura CXC ${comp.factura_folio}`
                             : comp.cuenta_por_pagar_folio
-                              ? `Conciliado con Cuenta por Pagar ${comp.cuenta_por_pagar_folio}`
+                              ? `${comp.cxp_recurrente_creada ? 'CXP Recurrente creada' : 'Conciliado con Cuenta por Pagar'} ${comp.cuenta_por_pagar_folio}`
                               : 'Registrado en Movimientos Financieros'}
                         </p>
                         {comp.monto_mxn && comp.tipo_cambio && (
@@ -1396,24 +1486,24 @@ export default function AgenteGastosWhatsAppView({
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
                 ¿Cómo deseas asentar este movimiento?
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     setConciliarModo('CXC');
                     setTipoEditado('INGRESO');
                   }}
-                  className={`p-3 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between cursor-pointer ${
+                  className={`p-2.5 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between cursor-pointer ${
                     conciliarModo === 'CXC'
                       ? 'border-[#0070c0] bg-blue-50/80 text-[#00015c] ring-2 ring-[#0070c0]/20'
                       : 'border-slate-200 text-slate-600 hover:bg-slate-50'
                   }`}
                 >
-                  <span className="font-extrabold flex items-center gap-1.5">
-                    <Receipt className="w-4 h-4 text-[#0070c0]" /> Factura CXC
+                  <span className="font-extrabold flex items-center gap-1">
+                    <Receipt className="w-3.5 h-3.5 text-[#0070c0] shrink-0" /> Factura CXC
                   </span>
-                  <span className="text-[10px] text-slate-500 font-normal mt-1">
-                    Marca pagada una Cuenta por Cobrar (USA, CFDI o Sin Sello).
+                  <span className="text-[10px] text-slate-500 font-normal mt-1 leading-snug">
+                    Abona una Cuenta por Cobrar.
                   </span>
                 </button>
 
@@ -1423,34 +1513,54 @@ export default function AgenteGastosWhatsAppView({
                     setConciliarModo('CXP');
                     setTipoEditado('EGRESO');
                   }}
-                  className={`p-3 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between cursor-pointer ${
+                  className={`p-2.5 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between cursor-pointer ${
                     conciliarModo === 'CXP'
                       ? 'border-emerald-600 bg-emerald-50/70 text-emerald-950 ring-2 ring-emerald-500/20'
                       : 'border-slate-200 text-slate-600 hover:bg-slate-50'
                   }`}
                 >
-                  <span className="font-extrabold flex items-center gap-1.5">
-                    <FileCheck className="w-4 h-4 text-emerald-600" /> Vincular CXP
+                  <span className="font-extrabold flex items-center gap-1">
+                    <FileCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> CXP Existente
                   </span>
-                  <span className="text-[10px] text-slate-500 font-normal mt-1">
-                    Amortiza una Cuenta por Pagar a proveedor.
+                  <span className="text-[10px] text-slate-500 font-normal mt-1 leading-snug">
+                    Paga una CXP ya abierta.
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConciliarModo('NUEVA_CXP');
+                    setTipoEditado('EGRESO');
+                  }}
+                  className={`p-2.5 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between cursor-pointer ${
+                    conciliarModo === 'NUEVA_CXP'
+                      ? 'border-[#00015c] bg-[#00015c]/[0.06] text-[#00015c] ring-2 ring-[#0070c0]/25'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="font-extrabold flex items-center gap-1">
+                    <Repeat className="w-3.5 h-3.5 text-[#0070c0] shrink-0" /> Nueva CXP / Rec.
+                  </span>
+                  <span className="text-[10px] text-slate-500 font-normal mt-1 leading-snug">
+                    Crea CXP pagada y suscripción fija.
                   </span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setConciliarModo('MOVIMIENTO')}
-                  className={`p-3 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between cursor-pointer ${
+                  className={`p-2.5 rounded-2xl border text-xs font-bold transition-all text-left flex flex-col justify-between cursor-pointer ${
                     conciliarModo === 'MOVIMIENTO'
                       ? 'border-indigo-600 bg-indigo-50/70 text-indigo-950 ring-2 ring-indigo-500/20'
                       : 'border-slate-200 text-slate-600 hover:bg-slate-50'
                   }`}
                 >
-                  <span className="font-extrabold flex items-center gap-1.5">
-                    <CreditCard className="w-4 h-4 text-indigo-600" /> Directo
+                  <span className="font-extrabold flex items-center gap-1">
+                    <CreditCard className="w-3.5 h-3.5 text-indigo-600 shrink-0" /> Directo
                   </span>
-                  <span className="text-[10px] text-slate-500 font-normal mt-1">
-                    Registra el {tipoEditado.toLowerCase()} directo en flujo contable.
+                  <span className="text-[10px] text-slate-500 font-normal mt-1 leading-snug">
+                    Solo flujo contable puntual.
                   </span>
                 </button>
               </div>
@@ -1661,6 +1771,183 @@ export default function AgenteGastosWhatsAppView({
                   </select>
                 )}
               </div>
+            ) : conciliarModo === 'NUEVA_CXP' ? (
+              <div className="space-y-3 rounded-2xl border border-[#0070c0]/25 bg-gradient-to-br from-[#00015c]/[0.02] to-[#0070c0]/[0.05] p-3.5">
+                {nuevaCxpSugerenciaMotivo && (
+                  <div className="flex items-center gap-2 bg-white border border-[#0070c0]/25 rounded-xl px-3 py-2 text-[11px] text-[#00015c]">
+                    <Sparkles className="w-3.5 h-3.5 text-[#0070c0] shrink-0" />
+                    <span>
+                      <strong>Propuesta del Agente:</strong> {nuevaCxpSugerenciaMotivo}
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Proveedor / Herramienta *
+                    </label>
+                    <input
+                      type="text"
+                      value={nuevaCxpProveedor}
+                      onChange={(e) => setNuevaCxpProveedor(e.target.value)}
+                      placeholder="Ej. OpenAI, Claude, OVH, Renta..."
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold bg-white outline-none focus:border-[#0070c0]"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-0.5">Si no existe, se crea automáticamente en Proveedores.</p>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Categoría de Egreso
+                    </label>
+                    <select
+                      value={selectedCategoria}
+                      onChange={(e) => setSelectedCategoria(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold bg-white outline-none focus:border-[#0070c0]"
+                    >
+                      <option value="Suscripciones SaaS e IA">Suscripciones SaaS e IA (ChatGPT, Claude...)</option>
+                      <option value="Infraestructura Cloud">Infraestructura y Hosting Cloud (OVH, Vercel...)</option>
+                      <option value="Honorarios y Desarrollo">Honorarios y Desarrollo de Software</option>
+                      <option value="Marketing y Ventas">Marketing y Publicidad (Meta/Google Ads)</option>
+                      <option value="Renta y Servicios Oficina">Renta, Internet y Servicios Oficina</option>
+                      <option value="Gastos Operativos">Gastos Operativos Generales</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Concepto / Descripción CXP
+                    </label>
+                    <input
+                      type="text"
+                      value={nuevaCxpDesc}
+                      onChange={(e) => setNuevaCxpDesc(e.target.value)}
+                      placeholder="Ej. Suscripción mensual ChatGPT Team"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white outline-none focus:border-[#0070c0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Proyecto Asociado (opcional)
+                    </label>
+                    <select
+                      value={selectedProyectoId}
+                      onChange={(e) => setSelectedProyectoId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white outline-none focus:border-[#0070c0]"
+                    >
+                      <option value="">Movida General</option>
+                      {proyectos.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.nombre} {p.codigo ? `(${p.codigo})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Switch Cuenta por Pagar Recurrente */}
+                <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-extrabold text-[#00015c] flex items-center gap-1.5">
+                        <Repeat className="w-3.5 h-3.5 text-[#0070c0]" />
+                        Registrar como Cuenta por Pagar Recurrente
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        Se autogenerará en Cuentas por Pagar antes de cada vencimiento (puedes apagarla cuando canceles).
+                      </p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={nuevaCxpRecurrente}
+                        onChange={(e) => setNuevaCxpRecurrente(e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-[#0070c0] after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                    </label>
+                  </div>
+
+                  {nuevaCxpRecurrente && (
+                    <>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Frecuencia</label>
+                          <select
+                            value={nuevaCxpFrecuencia}
+                            onChange={(e) => setNuevaCxpFrecuencia(e.target.value as FrecuenciaRecurrenciaCxp)}
+                            className="w-full px-2 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white"
+                          >
+                            <option value="MENSUAL">Mensual</option>
+                            <option value="QUINCENAL">Quincenal</option>
+                            <option value="TRIMESTRAL">Trimestral</option>
+                            <option value="ANUAL">Anual</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Día cobro</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={31}
+                            value={nuevaCxpDiaMes}
+                            onChange={(e) => setNuevaCxpDiaMes(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
+                            className="w-full px-2 py-1.5 text-xs font-mono font-bold border border-slate-200 rounded-lg bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Duración</label>
+                          <select
+                            value={nuevaCxpDuracion}
+                            onChange={(e) => setNuevaCxpDuracion(e.target.value as DuracionRecurrenciaCxp)}
+                            className="w-full px-2 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white"
+                          >
+                            <option value="INFINITA">Infinita</option>
+                            <option value="3_MESES">3 ciclos</option>
+                            <option value="6_MESES">6 ciclos</option>
+                            <option value="12_MESES">12 ciclos</option>
+                            <option value="HASTA_FECHA">Hasta fecha</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      {nuevaCxpDuracion === 'HASTA_FECHA' && (
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Fecha límite</label>
+                          <input
+                            type="date"
+                            value={nuevaCxpFechaFin}
+                            onChange={(e) => setNuevaCxpFechaFin(e.target.value)}
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
+                          />
+                        </div>
+                      )}
+
+                      <label className="flex items-center gap-2 text-[11px] font-semibold text-[#00015c] bg-blue-50/70 border border-blue-200/80 rounded-lg px-2.5 py-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={nuevaCxpProgramarProximo}
+                          onChange={(e) => setNuevaCxpProgramarProximo(e.target.checked)}
+                          className="w-3.5 h-3.5 rounded accent-[#0070c0]"
+                        />
+                        <span>
+                          Programar ya el próximo vencimiento en CXP:{' '}
+                          <strong className="font-mono">
+                            {computeNextCycleDueDate(
+                              fechaReportada || selectedComprobante.fecha,
+                              nuevaCxpFrecuencia,
+                              nuevaCxpDiaMes
+                            )}
+                          </strong>
+                        </span>
+                      </label>
+                    </>
+                  )}
+                </div>
+              </div>
             ) : (
               <div className="space-y-3">
                 <div>
@@ -1710,6 +1997,7 @@ export default function AgenteGastosWhatsAppView({
                   !fechaReportada ||
                   (needsFx && !validRate) ||
                   (conciliarModo === 'CXP' && !selectedCxpId) ||
+                  (conciliarModo === 'NUEVA_CXP' && !nuevaCxpProveedor.trim()) ||
                   (conciliarModo === 'CXC' && !selectedFacturaId)
                 }
                 className="flex-1 py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition-all"

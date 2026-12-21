@@ -9,6 +9,7 @@ import { getOpenAIClient } from '@/lib/openaiClient';
 import { getGastosStore, saveGastosStore } from '@/lib/gastosAgent';
 import { isMovidaIssuer, parseCfdiXml, type ParsedCfdiXml } from '@/lib/fiscal/cfdiParser';
 import { uploadFiscalDocument } from '@/lib/fiscal/storageHelper';
+import { detectRecurringPayableCandidate } from '@/lib/fiscal/recurringPayablesUtils';
 import type { ComprobanteGastoView, GmailForwardingVerification } from '@/types/gastosAgent';
 
 export interface ImapFinanceSyncResult {
@@ -648,6 +649,14 @@ export async function syncFinancialImapInbox(params?: {
                   creadoEn: new Date().toISOString(),
                 };
 
+                const recSug = detectRecurringPayableCandidate(item, store.comprobantes);
+                if (recSug?.sugerir) {
+                  item.sugerir_cxp_recurrente = true;
+                  item.motivo_recurrencia = recSug.motivo;
+                  item.frecuencia_sugerida = recSug.frecuencia;
+                  item.dia_sugerido = recSug.diaMes;
+                }
+
                 store.comprobantes.unshift(item);
                 storeDirty = true;
                 gastosNacionalesCreados++;
@@ -742,6 +751,14 @@ export async function syncFinancialImapInbox(params?: {
             email_uid: uidKey,
             creadoEn: new Date().toISOString(),
           };
+
+          const recSug = detectRecurringPayableCandidate(item, store.comprobantes);
+          if (recSug?.sugerir) {
+            item.sugerir_cxp_recurrente = true;
+            item.motivo_recurrencia = recSug.motivo;
+            item.frecuencia_sugerida = recSug.frecuencia;
+            item.dia_sugerido = recSug.diaMes;
+          }
 
           store.comprobantes.unshift(item);
           storeDirty = true;

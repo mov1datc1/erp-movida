@@ -8,6 +8,7 @@ import { runPmAgentScan, runPmCustomTask } from '@/lib/hq/pmAgent';
 import { runCobranzaAgentScan, runCobranzaCustomTask } from '@/lib/hq/cobranzaAgent';
 import { syncFinancialImapInbox } from '@/lib/fiscal/imapFinanceSync';
 import { processRecurringInvoices } from '@/lib/fiscal/recurringInvoices';
+import { processRecurringPayables } from '@/lib/fiscal/recurringPayables';
 import {
   generateMarketingContent,
   MarketingChannel,
@@ -193,20 +194,22 @@ const AGENT_META: AgentMeta[] = [
   {
     id: 'cxp',
     name: 'Cuentas por Pagar',
-    role: 'Monitoreo de pagos a proveedores',
+    role: 'Suscripciones recurrentes y vencimientos a proveedores',
     room: 'finanzas',
     color: '#f59e0b',
     home: { x: 760, y: 205 },
-    maturity: 'LECTURA',
-    fase: 'Lectura ERP en vivo',
+    maturity: 'REAL',
+    fase: 'En producción · Recurrentes + Vencimientos',
     erpHref: '/cuentas-por-pagar',
     erpLabel: 'Abrir Cuentas por Pagar',
-    canRunScan: false,
-    tools: ['Cuentas por Pagar', 'Proveedores', 'Pagos Parciales'],
+    canRunScan: true,
+    scanLabel: 'Generar CXP recurrentes',
+    tools: ['Cuentas por Pagar Recurrentes', 'Detector SaaS / Suscripciones', 'Proveedores', 'Pagos Parciales'],
     guardrails: [
-      'Solo lectura y visibilidad de vencimientos a proveedores',
-      'Ningún pago se ejecuta sin autorización explícita de socios',
+      'Programa automáticamente suscripciones y gastos fijos 5 días antes de su vencimiento',
+      'Ningún pago bancario se ejecuta sin autorización explícita de socios',
     ],
+    note: 'Genera automáticamente cuentas por pagar recurrentes (OpenAI, Claude, Hosting, Renta) y vigila vencimientos.',
   },
   {
     id: 'factura',
@@ -788,7 +791,7 @@ export async function runAllActiveHQAgents(params?: {
   const configs = await prisma.agentConfig.findMany();
   const pausedKeys = new Set(configs.filter((c) => c.pausado).map((c) => c.agent_key));
 
-  const [pm, cobranza, comercial, imapFin, recurrentes] = await Promise.all([
+  const [pm, cobranza, comercial, imapFin, recurrentes, cxpRecurrentes] = await Promise.all([
     pausedKeys.has('pm')
       ? Promise.resolve({ resumen: 'Agente PM pausado.' })
       : runPmAgentScan({ triggeredBy, allowAutoSend: params?.allowAutoSend }),
@@ -804,10 +807,13 @@ export async function runAllActiveHQAgents(params?: {
     pausedKeys.has('factura')
       ? Promise.resolve({ message: 'Facturación recurrente pausada.' })
       : processRecurringInvoices({ triggeredBy }),
+    pausedKeys.has('cxp')
+      ? Promise.resolve({ message: 'CXP recurrentes pausadas.' })
+      : processRecurringPayables({ triggeredBy, lookaheadDays: 5 }),
   ]);
 
   const now = new Date();
-  const summary = 'Orquestación completada: PM, Cobranza, Comercial, IMAP y Recurrentes actualizados.';
+  const summary = 'Orquestación completada: PM, Cobranza, Comercial, IMAP, CXC y CXP Recurrentes actualizados.';
 
   await Promise.all([
     prisma.agentConfig.upsert({
@@ -831,6 +837,7 @@ export async function runAllActiveHQAgents(params?: {
           (comercial as any).resumen,
           (imapFin as any).message,
           (recurrentes as any).message,
+          (cxpRecurrentes as any).message,
         ]
           .filter(Boolean)
           .join(' | '),
@@ -1072,6 +1079,10 @@ export async function runSingleAgentScan(params: {
   if (params.agentKey === 'contable') {
     const res = await syncFinancialImapInbox({ triggeredBy: params.triggeredBy });
     return { success: res.success, message: res.message };
+  }
+  if (params.agentKey === 'cxp') {
+    const res = await processRecurringPayables({ triggeredBy: params.triggeredBy, lookaheadDays: 5 });
+    return { success: true, message: res.message };
   }
   if (params.agentKey === 'factura') {
     const [imap, rec] = await Promise.all([
