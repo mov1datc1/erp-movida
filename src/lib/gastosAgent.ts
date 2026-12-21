@@ -515,6 +515,13 @@ export async function conciliarComprobante(params: {
     fechaFin?: string | null;
     generarProximoCicloAhora?: boolean;
   };
+  activarRecurrenciaEnCxp?: {
+    frecuencia: FrecuenciaRecurrenciaCxp;
+    diaMes: number;
+    duracion: DuracionRecurrenciaCxp;
+    fechaFin?: string | null;
+    generarProximoCicloAhora?: boolean;
+  };
 }): Promise<{ success: boolean; message: string; comprobante: ComprobanteGastoView }> {
   const store = await getGastosStore();
   const index = store.comprobantes.findIndex(c => c.id === params.comprobanteId);
@@ -709,14 +716,56 @@ export async function conciliarComprobante(params: {
       },
     });
 
-    // Actualizar saldo de la Cuenta por Pagar
+    // Actualizar saldo de la Cuenta por Pagar (y activar recurrencia si el usuario lo solicitó al conciliar)
+    const recCfg = params.activarRecurrenciaEnCxp;
+    const ciclosMapExist: Record<string, number | null> = {
+      INFINITA: null,
+      '3_MESES': 3,
+      '6_MESES': 6,
+      '12_MESES': 12,
+      HASTA_FECHA: null,
+    };
+    const recDia = recCfg ? Math.min(31, Math.max(1, Number(recCfg.diaMes) || Number(fechaStr.slice(8, 10)) || 15)) : null;
+
     await prisma.cuentaPorPagar.update({
       where: { id: cxp.id },
       data: {
         monto_pagado: nuevoMontoPagado,
         estatus: nuevoEstatus,
+        ...(recCfg
+          ? {
+              es_recurrente: true,
+              recurrencia_activa: true,
+              recurrencia_frecuencia: recCfg.frecuencia || 'MENSUAL',
+              recurrencia_dia_mes: recDia,
+              recurrencia_duracion: recCfg.duracion || 'INFINITA',
+              recurrencia_total_ciclos: ciclosMapExist[recCfg.duracion || 'INFINITA'] ?? null,
+              recurrencia_fecha_fin:
+                recCfg.duracion === 'HASTA_FECHA' && recCfg.fechaFin
+                  ? new Date(`${recCfg.fechaFin}T23:59:59-06:00`)
+                  : null,
+              recurrencia_ultima_generacion: fechaDate,
+            }
+          : {}),
       },
     });
+
+    if (recCfg) {
+      cxpRecurrenteCreada = true;
+      if (recCfg.generarProximoCicloAhora !== false) {
+        const nextRes = await createNextCyclePayableFromTemplate({
+          templateId: cxp.id,
+          baseDateIso: fechaStr,
+          triggeredBy: `Conciliación ${comp.folio} (${params.usuario || 'ERP'})`,
+        });
+        if (nextRes.created && nextRes.cuenta) {
+          nextCycleFolio = nextRes.cuenta.folio;
+          nextCycleDueIso = nextRes.cuenta.fecha_vencimiento
+            ? nextRes.cuenta.fecha_vencimiento.toISOString().slice(0, 10)
+            : undefined;
+        }
+      }
+    }
 
     // Crear MovimientoFinanciero reflejado (en MXN, conservando monto_usd de referencia)
     if (params.crearMovimientoFinanciero !== false) {

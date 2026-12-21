@@ -386,13 +386,16 @@ export default function AgenteGastosWhatsAppView({
       if (matchingCxp) {
         setSelectedCxpId(matchingCxp.id);
         setConciliarModo('CXP');
+        setNuevaCxpRecurrente(Boolean(comp.sugerir_cxp_recurrente || recSuggestion?.sugerir));
       } else if (comp.sugerir_cxp_recurrente || recSuggestion?.sugerir) {
         // Proponer proactivamente registrarla como Nueva CXP Recurrente
         setSelectedCxpId(cuentasPorPagar[0]?.id || '');
         setConciliarModo('NUEVA_CXP');
+        setNuevaCxpRecurrente(true);
       } else {
         setSelectedCxpId(cuentasPorPagar[0]?.id || '');
         setConciliarModo(cuentasPorPagar.length > 0 ? 'CXP' : 'NUEVA_CXP');
+        setNuevaCxpRecurrente(false);
       }
     }
 
@@ -455,6 +458,16 @@ export default function AgenteGastosWhatsAppView({
                 duracion: nuevaCxpDuracion,
                 fechaFin: nuevaCxpDuracion === 'HASTA_FECHA' ? nuevaCxpFechaFin || null : null,
                 generarProximoCicloAhora: nuevaCxpRecurrente ? nuevaCxpProgramarProximo : false,
+              }
+            : undefined,
+        activarRecurrenciaEnCxp:
+          conciliarModo === 'CXP' && nuevaCxpRecurrente
+            ? {
+                frecuencia: nuevaCxpFrecuencia,
+                diaMes: nuevaCxpDiaMes,
+                duracion: nuevaCxpDuracion,
+                fechaFin: nuevaCxpDuracion === 'HASTA_FECHA' ? nuevaCxpFechaFin || null : null,
+                generarProximoCicloAhora: nuevaCxpProgramarProximo,
               }
             : undefined,
       });
@@ -1235,14 +1248,24 @@ export default function AgenteGastosWhatsAppView({
                     {/* Información de conciliación previa si ya ocurrió */}
                     {esConciliado && (
                       <div className="bg-emerald-50/80 border border-emerald-200 p-2 rounded-xl text-[11px] text-emerald-900 mt-2">
-                        <p className="font-bold flex items-center gap-1">
-                          <FileCheck className="w-3.5 h-3.5 text-emerald-600" />
-                          {comp.factura_folio
-                            ? `Cobro aplicado a Factura CXC ${comp.factura_folio}`
-                            : comp.cuenta_por_pagar_folio
-                              ? `${comp.cxp_recurrente_creada ? 'CXP Recurrente creada' : 'Conciliado con Cuenta por Pagar'} ${comp.cuenta_por_pagar_folio}`
-                              : 'Registrado en Movimientos Financieros'}
-                        </p>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <p className="font-bold flex items-center gap-1">
+                            <FileCheck className="w-3.5 h-3.5 text-emerald-600" />
+                            {comp.factura_folio
+                              ? `Cobro aplicado a Factura CXC ${comp.factura_folio}`
+                              : comp.cuenta_por_pagar_folio
+                                ? `${comp.cxp_recurrente_creada ? 'CXP Recurrente creada' : 'Conciliado con Cuenta por Pagar'} ${comp.cuenta_por_pagar_folio}`
+                                : 'Registrado en Movimientos Financieros'}
+                          </p>
+                          {comp.cuenta_por_pagar_folio && (
+                            <a
+                              href="/cuentas-por-pagar"
+                              className="text-[10px] font-bold text-[#0070c0] hover:underline flex items-center gap-0.5"
+                            >
+                              Ver en CXP ↗
+                            </a>
+                          )}
+                        </div>
                         {comp.monto_mxn && comp.tipo_cambio && (
                           <p className="text-[11px] font-bold text-emerald-800 mt-0.5">
                             Asentado: ${comp.monto_mxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN (TC {comp.tipo_cambio} · Ref ${comp.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })} {comp.moneda})
@@ -1744,31 +1767,123 @@ export default function AgenteGastosWhatsAppView({
                 })()}
               </div>
             ) : conciliarModo === 'CXP' ? (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Selecciona la Cuenta por Pagar a abonar ({cuentasPorPagar.length} abiertas)
-                </label>
-                {cuentasPorPagar.length === 0 ? (
-                  <p className="text-xs text-amber-600 bg-amber-50 p-3 rounded-xl">
-                    No hay Cuentas por Pagar pendientes en el sistema. Puedes registrarlo como Movimiento Directo.
-                  </p>
-                ) : (
-                  <select
-                    value={selectedCxpId}
-                    onChange={(e) => setSelectedCxpId(e.target.value)}
-                    className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none bg-white"
-                  >
-                    {cuentasPorPagar.map((cxp) => {
-                      const pendiente = cxp.monto_total - cxp.monto_pagado;
-                      return (
-                        <option key={cxp.id} value={cxp.id}>
-                          {cxp.folio} · {cxp.proveedor?.nombre || 'Proveedor'} — Pendiente: $
-                          {pendiente.toLocaleString('en-US', { minimumFractionDigits: 2 })} (Total: $
-                          {cxp.monto_total})
-                        </option>
-                      );
-                    })}
-                  </select>
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Selecciona la Cuenta por Pagar a abonar ({cuentasPorPagar.length} abiertas)
+                  </label>
+                  {cuentasPorPagar.length === 0 ? (
+                    <p className="text-xs text-amber-600 bg-amber-50 p-3 rounded-xl">
+                      No hay Cuentas por Pagar pendientes abiertas. Usa &quot;Nueva CXP / Rec.&quot; para crearla aquí mismo.
+                    </p>
+                  ) : (
+                    <select
+                      value={selectedCxpId}
+                      onChange={(e) => setSelectedCxpId(e.target.value)}
+                      className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none bg-white"
+                    >
+                      {cuentasPorPagar.map((cxp) => {
+                        const pendiente = cxp.monto_total - cxp.monto_pagado;
+                        return (
+                          <option key={cxp.id} value={cxp.id}>
+                            {cxp.folio} · {cxp.proveedor?.nombre || 'Proveedor'} — Pendiente: $
+                            {pendiente.toLocaleString('en-US', { minimumFractionDigits: 2 })} (Total: $
+                            {cxp.monto_total})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
+                </div>
+
+                {/* Permitir activar recurrencia directamente sobre esta CXP existente al conciliar */}
+                {cuentasPorPagar.length > 0 && (
+                  <div className="bg-blue-50/50 rounded-xl border border-[#0070c0]/25 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-extrabold text-[#00015c] flex items-center gap-1.5">
+                          <Repeat className="w-3.5 h-3.5 text-[#0070c0]" />
+                          Dejar esta CXP como Recurrente (y programar próximo mes)
+                        </div>
+                        <p className="text-[10px] text-slate-600">
+                          Al marcar esta cuenta como pagada, crea automáticamente el siguiente cobro en Cuentas por Pagar.
+                        </p>
+                      </div>
+                      <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={nuevaCxpRecurrente}
+                          onChange={(e) => setNuevaCxpRecurrente(e.target.checked)}
+                          className="sr-only peer"
+                        />
+                        <div className="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-[#0070c0] after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                      </label>
+                    </div>
+
+                    {nuevaCxpRecurrente && (
+                      <>
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Frecuencia</label>
+                            <select
+                              value={nuevaCxpFrecuencia}
+                              onChange={(e) => setNuevaCxpFrecuencia(e.target.value as FrecuenciaRecurrenciaCxp)}
+                              className="w-full px-2 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white"
+                            >
+                              <option value="MENSUAL">Mensual</option>
+                              <option value="QUINCENAL">Quincenal</option>
+                              <option value="TRIMESTRAL">Trimestral</option>
+                              <option value="ANUAL">Anual</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Día cobro</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={31}
+                              value={nuevaCxpDiaMes}
+                              onChange={(e) => setNuevaCxpDiaMes(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
+                              className="w-full px-2 py-1.5 text-xs font-mono font-bold border border-slate-200 rounded-lg bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Duración</label>
+                            <select
+                              value={nuevaCxpDuracion}
+                              onChange={(e) => setNuevaCxpDuracion(e.target.value as DuracionRecurrenciaCxp)}
+                              className="w-full px-2 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white"
+                            >
+                              <option value="INFINITA">Infinita</option>
+                              <option value="3_MESES">3 ciclos</option>
+                              <option value="6_MESES">6 ciclos</option>
+                              <option value="12_MESES">12 ciclos</option>
+                              <option value="HASTA_FECHA">Hasta fecha</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <label className="flex items-center gap-2 text-[11px] font-semibold text-[#00015c] bg-white border border-blue-200 rounded-lg px-2.5 py-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={nuevaCxpProgramarProximo}
+                            onChange={(e) => setNuevaCxpProgramarProximo(e.target.checked)}
+                            className="w-3.5 h-3.5 rounded accent-[#0070c0]"
+                          />
+                          <span>
+                            Crear ya el próximo vencimiento en CXP:{' '}
+                            <strong className="font-mono">
+                              {computeNextCycleDueDate(
+                                fechaReportada || selectedComprobante.fecha,
+                                nuevaCxpFrecuencia,
+                                nuevaCxpDiaMes
+                              )}
+                            </strong>
+                          </span>
+                        </label>
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
             ) : conciliarModo === 'NUEVA_CXP' ? (

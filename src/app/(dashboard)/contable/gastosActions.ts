@@ -80,6 +80,13 @@ export async function conciliarComprobanteAction(params: {
     fechaFin?: string | null;
     generarProximoCicloAhora?: boolean;
   };
+  activarRecurrenciaEnCxp?: {
+    frecuencia: 'MENSUAL' | 'QUINCENAL' | 'TRIMESTRAL' | 'ANUAL';
+    diaMes: number;
+    duracion: 'INFINITA' | '3_MESES' | '6_MESES' | '12_MESES' | 'HASTA_FECHA';
+    fechaFin?: string | null;
+    generarProximoCicloAhora?: boolean;
+  };
 }): Promise<{ success: boolean; message?: string; comprobante?: ComprobanteGastoView; error?: string }> {
   try {
     const res = await conciliarComprobante(params);

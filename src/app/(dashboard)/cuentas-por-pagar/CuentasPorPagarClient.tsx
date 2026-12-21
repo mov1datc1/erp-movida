@@ -706,7 +706,23 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                   <FileText className="w-5 h-5 text-primary" />
                   {editingId ? 'Detalles de Cuenta por Pagar' : 'Registrar Pago Pendiente'}
                 </h2>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {editingId && printData && (
+                    <button
+                      type="button"
+                      onClick={(e) => openRecurrenciaModal(printData, e)}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                        printData.recurrencia_activa
+                          ? 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200 border border-indigo-200'
+                          : 'bg-blue-50 text-[#00015c] hover:bg-blue-100 border border-blue-200'
+                      }`}
+                    >
+                      <Repeat className="w-3.5 h-3.5 text-[#0070c0]" />
+                      {printData.recurrencia_activa
+                        ? `Recurrente · Día ${printData.recurrencia_dia_mes || 15}`
+                        : 'Hacer Recurrente'}
+                    </button>
+                  )}
                   {editingId && (printData?.estatus === 'PENDIENTE' || printData?.estatus === 'VENCIDA' || printData?.estatus === 'PAGADA_PARCIALMENTE') && (
                     <button 
                       type="button"
