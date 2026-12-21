@@ -63,17 +63,29 @@ export async function deleteLineaProducto(id: string) {
   }
 }
 
-export async function createProductoServicio(data: { nombre: string, descripcion?: string, precio_base?: number, linea_producto_id: string }) {
+export async function createProductoServicio(data: {
+  nombre: string;
+  descripcion?: string;
+  precio_base?: number;
+  linea_producto_id: string;
+  clave_prod_serv?: string;
+  clave_unidad?: string;
+  objeto_imp?: string;
+}) {
   try {
     const producto = await prisma.productoServicio.create({
       data: {
         nombre: data.nombre,
         descripcion: data.descripcion,
         precio_base: data.precio_base,
-        linea_producto_id: data.linea_producto_id
+        linea_producto_id: data.linea_producto_id,
+        clave_prod_serv: data.clave_prod_serv?.trim() || '81111500',
+        clave_unidad: data.clave_unidad?.trim() || 'E48',
+        objeto_imp: data.objeto_imp?.trim() || '02',
       }
     });
     revalidatePath('/lineas-productos');
+    revalidatePath('/crm/facturacion');
     return { success: true, producto };
   } catch (error) {
     console.error('Error creating producto servicio:', error);
@@ -81,13 +93,28 @@ export async function createProductoServicio(data: { nombre: string, descripcion
   }
 }
 
-export async function updateProductoServicio(id: string, data: { nombre: string, descripcion?: string, precio_base?: number }) {
+export async function updateProductoServicio(id: string, data: {
+  nombre: string;
+  descripcion?: string;
+  precio_base?: number;
+  clave_prod_serv?: string;
+  clave_unidad?: string;
+  objeto_imp?: string;
+}) {
   try {
     const producto = await prisma.productoServicio.update({
       where: { id },
-      data
+      data: {
+        nombre: data.nombre,
+        descripcion: data.descripcion,
+        precio_base: data.precio_base,
+        ...(data.clave_prod_serv !== undefined && { clave_prod_serv: data.clave_prod_serv.trim() || '81111500' }),
+        ...(data.clave_unidad !== undefined && { clave_unidad: data.clave_unidad.trim() || 'E48' }),
+        ...(data.objeto_imp !== undefined && { objeto_imp: data.objeto_imp.trim() || '02' }),
+      }
     });
     revalidatePath('/lineas-productos');
+    revalidatePath('/crm/facturacion');
     return { success: true, producto };
   } catch (error) {
     console.error('Error updating producto servicio:', error);

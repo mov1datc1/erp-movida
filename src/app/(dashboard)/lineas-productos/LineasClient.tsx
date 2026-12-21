@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Plus, PackageSearch, Layers, ChevronDown, ChevronRight, Edit2, Trash2, Tag } from 'lucide-react';
+import { Plus, Layers, ChevronRight, Edit2, Trash2, Tag, ShieldCheck, Sparkles } from 'lucide-react';
 import { 
   createLineaProducto, 
   updateLineaProducto, 
@@ -10,6 +10,13 @@ import {
   updateProductoServicio, 
   deleteProductoServicio 
 } from './actions';
+import { SatClaveSelector } from '@/components/fiscal/SatClaveSelector';
+import {
+  SAT_CLAVES_UNIDAD,
+  SAT_OBJETO_IMP,
+  getSatProdServLabel,
+  suggestSatKeyForDescription,
+} from '@/lib/fiscal/satCatalogos';
 
 export function LineasClient({ initialLineas }: { initialLineas: any[] }) {
   const [lineas, setLineas] = useState(initialLineas);
@@ -22,7 +29,14 @@ export function LineasClient({ initialLineas }: { initialLineas: any[] }) {
   const [editingProducto, setEditingProducto] = useState<any>(null);
   const [activeLineaId, setActiveLineaId] = useState<string>('');
 
-  const [formData, setFormData] = useState({ nombre: '', descripcion: '', precio_base: '' });
+  const [formData, setFormData] = useState({
+    nombre: '',
+    descripcion: '',
+    precio_base: '',
+    clave_prod_serv: '81111500',
+    clave_unidad: 'E48',
+    objeto_imp: '02',
+  });
 
   const toggleLine = (id: string) => {
     setExpandedLines(prev => ({ ...prev, [id]: !prev[id] }));
@@ -30,17 +44,28 @@ export function LineasClient({ initialLineas }: { initialLineas: any[] }) {
 
   const handleOpenLinea = (linea: any = null) => {
     setEditingLinea(linea);
-    setFormData({ nombre: linea?.nombre || '', descripcion: linea?.descripcion || '', precio_base: '' });
+    setFormData({
+      nombre: linea?.nombre || '',
+      descripcion: linea?.descripcion || '',
+      precio_base: '',
+      clave_prod_serv: '81111500',
+      clave_unidad: 'E48',
+      objeto_imp: '02',
+    });
     setIsLineaModalOpen(true);
   };
 
   const handleOpenProducto = (lineaId: string, producto: any = null) => {
     setActiveLineaId(lineaId);
     setEditingProducto(producto);
-    setFormData({ 
-      nombre: producto?.nombre || '', 
-      descripcion: producto?.descripcion || '', 
-      precio_base: producto?.precio_base?.toString() || '' 
+    const suggested = suggestSatKeyForDescription(producto?.nombre || '');
+    setFormData({
+      nombre: producto?.nombre || '',
+      descripcion: producto?.descripcion || '',
+      precio_base: producto?.precio_base?.toString() || '',
+      clave_prod_serv: producto?.clave_prod_serv || suggested.clave_prod_serv,
+      clave_unidad: producto?.clave_unidad || suggested.clave_unidad,
+      objeto_imp: producto?.objeto_imp || suggested.objeto_imp,
     });
     setIsProductoModalOpen(true);
   };
@@ -58,12 +83,31 @@ export function LineasClient({ initialLineas }: { initialLineas: any[] }) {
 
   const handleSubmitProducto = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!/^\d{8}$/.test((formData.clave_prod_serv || '').trim())) {
+      alert('La Clave SAT (c_ClaveProdServ) debe tener exactamente 8 dígitos numéricos.');
+      return;
+    }
     const precio = formData.precio_base ? parseFloat(formData.precio_base) : undefined;
     
     if (editingProducto) {
-      await updateProductoServicio(editingProducto.id, { nombre: formData.nombre, descripcion: formData.descripcion, precio_base: precio });
+      await updateProductoServicio(editingProducto.id, {
+        nombre: formData.nombre,
+        descripcion: formData.descripcion,
+        precio_base: precio,
+        clave_prod_serv: formData.clave_prod_serv.trim(),
+        clave_unidad: formData.clave_unidad || 'E48',
+        objeto_imp: formData.objeto_imp || '02',
+      });
     } else {
-      await createProductoServicio({ nombre: formData.nombre, descripcion: formData.descripcion, precio_base: precio, linea_producto_id: activeLineaId });
+      await createProductoServicio({
+        nombre: formData.nombre,
+        descripcion: formData.descripcion,
+        precio_base: precio,
+        linea_producto_id: activeLineaId,
+        clave_prod_serv: formData.clave_prod_serv.trim(),
+        clave_unidad: formData.clave_unidad || 'E48',
+        objeto_imp: formData.objeto_imp || '02',
+      });
     }
     window.location.reload();
   };
@@ -156,10 +200,25 @@ export function LineasClient({ initialLineas }: { initialLineas: any[] }) {
                     linea.productos.map((prod: any) => (
                       <div key={prod.id} className="bg-white border border-slate-100 rounded-xl p-4 flex justify-between items-center shadow-sm hover:shadow-md transition-shadow group">
                         <div className="flex items-start gap-3">
-                          <Tag className="w-5 h-5 text-slate-300 mt-0.5" />
+                          <Tag className="w-5 h-5 text-slate-300 mt-0.5 shrink-0" />
                           <div>
                             <h4 className="font-semibold text-slate-800">{prod.nombre}</h4>
                             {prod.descripcion && <p className="text-sm text-slate-500">{prod.descripcion}</p>}
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                              <span
+                                title={getSatProdServLabel(prod.clave_prod_serv)}
+                                className="inline-flex items-center gap-1 text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-[#00015c]/8 text-[#00015c] border border-[#00015c]/15"
+                              >
+                                <ShieldCheck className="w-3 h-3 text-[#0070c0]" />
+                                SAT {prod.clave_prod_serv || 'Sin clave'}
+                              </span>
+                              <span className="text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600">
+                                {prod.clave_unidad || 'E48'}
+                              </span>
+                              <span className="text-[11px] font-medium px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                                Obj. Imp: {prod.objeto_imp || '02'}
+                              </span>
+                            </div>
                           </div>
                         </div>
                         <div className="flex items-center gap-6">
@@ -241,9 +300,9 @@ export function LineasClient({ initialLineas }: { initialLineas: any[] }) {
 
       {/* Modal Producto */}
       {isProductoModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center animate-in fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 animate-in zoom-in-95 duration-200">
-            <h2 className="text-xl font-bold text-slate-800 mb-4">{editingProducto ? 'Editar Servicio' : 'Nuevo Servicio'}</h2>
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 max-h-[90vh] overflow-y-auto animate-in zoom-in-95 duration-200">
+            <h2 className="text-xl font-bold text-slate-800 mb-4">{editingProducto ? 'Editar Servicio y Clave SAT' : 'Nuevo Servicio'}</h2>
             <form onSubmit={handleSubmitProducto} className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Nombre del Servicio</label>
@@ -251,11 +310,101 @@ export function LineasClient({ initialLineas }: { initialLineas: any[] }) {
                   type="text" 
                   required
                   value={formData.nombre}
-                  onChange={e => setFormData({...formData, nombre: e.target.value})}
+                  onChange={e => {
+                    const nextName = e.target.value;
+                    if (!editingProducto) {
+                      const suggested = suggestSatKeyForDescription(nextName);
+                      setFormData({
+                        ...formData,
+                        nombre: nextName,
+                        clave_prod_serv: suggested.clave_prod_serv,
+                        clave_unidad: suggested.clave_unidad,
+                      });
+                    } else {
+                      setFormData({ ...formData, nombre: nextName });
+                    }
+                  }}
                   className="w-full rounded-xl border border-slate-200 px-4 py-2.5 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all font-medium text-slate-800"
-                  placeholder="Ej. Campaña de Facebook Ads"
+                  placeholder="Ej. Desarrollo web a la medida / Campaña Google Ads"
                 />
               </div>
+
+              {/* Sección Fiscal SAT CFDI 4.0 */}
+              <div className="rounded-2xl border border-[#0070c0]/25 bg-gradient-to-br from-[#00015c]/[0.03] to-[#0070c0]/[0.04] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#00015c]">
+                    <ShieldCheck className="w-4 h-4 text-[#0070c0]" />
+                    Clasificación SAT (CFDI 4.0)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sug = suggestSatKeyForDescription(formData.nombre);
+                      setFormData({
+                        ...formData,
+                        clave_prod_serv: sug.clave_prod_serv,
+                        clave_unidad: sug.clave_unidad,
+                        objeto_imp: sug.objeto_imp,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0070c0] hover:text-[#00015c] bg-white px-2.5 py-1 rounded-lg border border-slate-200 shadow-xs transition-colors"
+                  >
+                    <Sparkles className="w-3 h-3" /> Auto-sugerir clave
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Clave de Producto o Servicio SAT (c_ClaveProdServ) *
+                  </label>
+                  <SatClaveSelector
+                    value={formData.clave_prod_serv}
+                    onChange={(clave, suggestedUnit) =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        clave_prod_serv: clave,
+                        ...(suggestedUnit ? { clave_unidad: suggestedUnit } : {}),
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Clave de Unidad SAT (c_ClaveUnidad)
+                    </label>
+                    <select
+                      value={formData.clave_unidad}
+                      onChange={e => setFormData({ ...formData, clave_unidad: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold bg-white text-slate-800 outline-none focus:border-[#0070c0]"
+                    >
+                      {SAT_CLAVES_UNIDAD.map((u) => (
+                        <option key={u.clave} value={u.clave}>
+                          {u.clave} — {u.nombre}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Objeto de Impuesto (c_ObjetoImp)
+                    </label>
+                    <select
+                      value={formData.objeto_imp}
+                      onChange={e => setFormData({ ...formData, objeto_imp: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold bg-white text-slate-800 outline-none focus:border-[#0070c0]"
+                    >
+                      {SAT_OBJETO_IMP.map((o) => (
+                        <option key={o.clave} value={o.clave}>
+                          {o.clave} — {o.descripcion}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Precio Base (Opcional)</label>
                 <input 

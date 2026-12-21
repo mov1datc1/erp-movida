@@ -211,6 +211,9 @@ export async function processRecurringInvoices(params?: {
                   precio_unitario: it.precio_unitario,
                   monto_total: it.monto_total,
                   orden: it.orden,
+                  clave_prod_serv: it.clave_prod_serv,
+                  clave_unidad: it.clave_unidad || 'E48',
+                  objeto_imp: it.objeto_imp || '02',
                 })),
               }
             : undefined,

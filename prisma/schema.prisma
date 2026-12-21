@@ -460,6 +460,11 @@ model FacturaItem {
   monto_total       Float
   orden             Int               @default(0)
 
+  // Claves fiscales SAT CFDI 4.0 por concepto
+  clave_prod_serv   String?           // c_ClaveProdServ (8 dígitos, ej. 81111509, 82101603)
+  clave_unidad      String?           @default("E48") // c_ClaveUnidad (E48, HUR, ACT, H87)
+  objeto_imp        String?           @default("02")  // c_ObjetoImp (01, 02, 03, 04)
+
   createdAt         DateTime          @default(now())
   updatedAt         DateTime          @updatedAt
 }
@@ -649,6 +654,11 @@ model ProductoServicio {
   precio_base       Float?
   linea_producto_id String
   linea_producto    LineaProducto @relation(fields: [linea_producto_id], references: [id], onDelete: Cascade)
+
+  // Claves fiscales SAT CFDI 4.0 por defecto
+  clave_prod_serv   String?  @default("81111500") // c_ClaveProdServ (8 dígitos)
+  clave_unidad      String?  @default("E48")      // c_ClaveUnidad (E48 = Unidad de servicio)
+  objeto_imp        String?  @default("02")       // c_ObjetoImp (02 = Sí objeto de impuesto)
   
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt

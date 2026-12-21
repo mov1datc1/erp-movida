@@ -1,12 +1,28 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat } from "lucide-react";
-import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction } from './actions';
+import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info } from "lucide-react";
+import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, type TimbradoItemOverride } from './actions';
 import { registrarPagoParcialCxC } from '@/app/actions/pagos';
 import QRCode from 'react-qr-code';
+import { SatClaveSelector } from '@/components/fiscal/SatClaveSelector';
+import {
+  SAT_CLAVES_UNIDAD,
+  SAT_EXPORTACION,
+  SAT_FORMAS_PAGO,
+  SAT_METODOS_PAGO,
+  SAT_OBJETO_IMP,
+  SAT_REGIMENES_FISCALES,
+  getCompatibleUsosForRegimen,
+  hasCorporateSuffixWarning,
+  isUsoCompatibleWithRegimen,
+  normalizeLegalNameForSAT,
+  suggestSatKeyForDescription,
+  validateCfdi40Payload,
+} from '@/lib/fiscal/satCatalogos';
 
 type EditableFacturaItem = {
+  id?: string;
   localId: string;
   producto_id: string;
   linea_producto_id: string;
@@ -14,6 +30,9 @@ type EditableFacturaItem = {
   detalle: string;
   cantidad: string;
   precio_unitario: string;
+  clave_prod_serv: string;
+  clave_unidad: string;
+  objeto_imp: string;
 };
 
 const createEmptyItem = (): EditableFacturaItem => ({
@@ -24,6 +43,9 @@ const createEmptyItem = (): EditableFacturaItem => ({
   detalle: '',
   cantidad: '1',
   precio_unitario: '',
+  clave_prod_serv: '81111500',
+  clave_unidad: 'E48',
+  objeto_imp: '02',
 });
 
 const computeItemsTotal = (items: EditableFacturaItem[]): number =>
@@ -186,7 +208,17 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
   const [items, setItems] = useState<EditableFacturaItem[]>([createEmptyItem()]);
 
   const catalogProducts = useMemo(() => {
-    const flat: Array<{ id: string; nombre: string; descripcion?: string | null; precio_base?: number | null; lineaId: string; lineaNombre: string }> = [];
+    const flat: Array<{
+      id: string;
+      nombre: string;
+      descripcion?: string | null;
+      precio_base?: number | null;
+      lineaId: string;
+      lineaNombre: string;
+      clave_prod_serv?: string | null;
+      clave_unidad?: string | null;
+      objeto_imp?: string | null;
+    }> = [];
     catalog.forEach((linea: any) => {
       (linea.productos || []).forEach((prod: any) => {
         flat.push({
@@ -196,6 +228,9 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
           precio_base: prod.precio_base,
           lineaId: linea.id,
           lineaNombre: linea.nombre,
+          clave_prod_serv: prod.clave_prod_serv,
+          clave_unidad: prod.clave_unidad,
+          objeto_imp: prod.objeto_imp,
         });
       });
     });
@@ -228,6 +263,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
       if (!prod) {
         return { ...item, producto_id: '', linea_producto_id: '' };
       }
+      const suggested = suggestSatKeyForDescription(prod.nombre);
       return {
         ...item,
         producto_id: prod.id,
@@ -236,6 +272,9 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
         precio_unitario: prod.precio_base != null && prod.precio_base > 0
           ? prod.precio_base.toString()
           : item.precio_unitario,
+        clave_prod_serv: prod.clave_prod_serv || suggested.clave_prod_serv,
+        clave_unidad: prod.clave_unidad || suggested.clave_unidad,
+        objeto_imp: prod.objeto_imp || suggested.objeto_imp,
       };
     });
     syncItemsAndTotal(nextItems);
@@ -317,15 +356,116 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
     [facturas]
   );
 
-  // For CFDI Timbrado
+  // For CFDI 4.0 Timbrado (Multi-concepto + Validación estricta SAT)
   const [isTimbradoModalOpen, setIsTimbradoModalOpen] = useState(false);
   const [timbradoFormData, setTimbradoFormData] = useState({
     uso_cfdi: 'G03',
     regimen_fiscal: '601',
     forma_pago: '99',
     metodo_pago: 'PPD',
-    clave_producto: '80141627'
+    exportacion: '01',
+    tipo_cambio: '20.00',
+    iva_incluido: false,
+    enviar_al_cliente: true,
+    receptor_rfc: '',
+    receptor_razon_social: '',
+    receptor_cp: '',
+    receptor_email: '',
   });
+  const [timbradoItems, setTimbradoItems] = useState<TimbradoItemOverride[]>([]);
+
+  const openTimbradoModal = () => {
+    if (!printData) return;
+    const cli = printData.cliente || {};
+    const regimenInicial = cli.regimen_fiscal || '601';
+    const rawUso = printData.uso_cfdi && printData.uso_cfdi !== 'P01' && printData.uso_cfdi !== 'CP01'
+      ? printData.uso_cfdi
+      : 'G03';
+    const usoInicial = isUsoCompatibleWithRegimen(rawUso, regimenInicial)
+      ? rawUso
+      : (getCompatibleUsosForRegimen(regimenInicial)[0]?.clave || 'S01');
+    const metodoInicial = printData.metodo_pago || 'PPD';
+    const formaInicial =
+      metodoInicial === 'PPD'
+        ? '99'
+        : printData.forma_pago && printData.forma_pago !== '99'
+          ? printData.forma_pago
+          : '03';
+
+    setTimbradoFormData({
+      uso_cfdi: usoInicial,
+      regimen_fiscal: regimenInicial,
+      forma_pago: formaInicial,
+      metodo_pago: metodoInicial,
+      exportacion: printData.es_usa ? '04' : '01',
+      tipo_cambio:
+        printData.es_usa && printData.monto_mxn_estimado && printData.monto_total > 0
+          ? (printData.monto_mxn_estimado / printData.monto_total).toFixed(4)
+          : '20.00',
+      iva_incluido: false,
+      enviar_al_cliente: Boolean(cli.email),
+      receptor_rfc: (cli.rfc_taxid || '').toUpperCase(),
+      receptor_razon_social: cli.razon_social || cli.empresa || cli.nombre || '',
+      receptor_cp: cli.codigo_postal || '',
+      receptor_email: cli.email || '',
+    });
+
+    // Construir conceptos SAT desde los items actuales del editor (o factura guardada)
+    const activeEditorItems = items.filter((i) => i.descripcion.trim() || (parseFloat(i.precio_unitario) || 0) > 0);
+    if (activeEditorItems.length > 0) {
+      setTimbradoItems(
+        activeEditorItems.map((it, idx) => {
+          const sug = suggestSatKeyForDescription(it.descripcion);
+          return {
+            id: it.id || null,
+            orden: idx,
+            descripcion: it.descripcion.trim() || 'Servicio profesional',
+            detalle: it.detalle.trim() || null,
+            cantidad: Math.max(0.01, parseFloat(it.cantidad) || 1),
+            precio_unitario: Math.max(0, parseFloat(it.precio_unitario) || 0),
+            clave_prod_serv: it.clave_prod_serv || sug.clave_prod_serv,
+            clave_unidad: it.clave_unidad || sug.clave_unidad,
+            objeto_imp: it.objeto_imp || sug.objeto_imp,
+          };
+        })
+      );
+    } else if (Array.isArray(printData.items) && printData.items.length > 0) {
+      setTimbradoItems(
+        printData.items.map((it: any, idx: number) => {
+          const sug = suggestSatKeyForDescription(it.descripcion);
+          return {
+            id: it.id || null,
+            orden: idx,
+            descripcion: it.descripcion || 'Servicio profesional',
+            detalle: it.detalle || null,
+            cantidad: Number(it.cantidad) || 1,
+            precio_unitario: Number(it.precio_unitario) || 0,
+            clave_prod_serv: it.clave_prod_serv || it.producto?.clave_prod_serv || sug.clave_prod_serv,
+            clave_unidad: it.clave_unidad || it.producto?.clave_unidad || sug.clave_unidad,
+            objeto_imp: it.objeto_imp || it.producto?.objeto_imp || sug.objeto_imp,
+          };
+        })
+      );
+    } else {
+      const desc = printData.descripcion || 'Servicios profesionales';
+      const sug = suggestSatKeyForDescription(desc);
+      setTimbradoItems([
+        {
+          id: null,
+          orden: 0,
+          descripcion: desc,
+          detalle: null,
+          cantidad: 1,
+          precio_unitario: Number(printData.monto_total) || 0,
+          clave_prod_serv: sug.clave_prod_serv,
+          clave_unidad: sug.clave_unidad,
+          objeto_imp: sug.objeto_imp,
+        },
+      ]);
+    }
+
+    setIsTimbradoModalOpen(true);
+  };
 
   // Dropdown States
   const [showClientDropdown, setShowClientDropdown] = useState(false);
@@ -482,20 +622,28 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
     });
     if (Array.isArray(factura.items) && factura.items.length > 0) {
       setItems(
-        factura.items.map((it: any, idx: number) => ({
-          localId: it.id || `item-${idx}-${Date.now()}`,
-          producto_id: it.producto_id || '',
-          linea_producto_id: it.linea_producto_id || it.producto?.linea_producto_id || '',
-          descripcion: it.descripcion || '',
-          detalle: it.detalle || '',
-          cantidad: String(it.cantidad ?? 1),
-          precio_unitario: String(it.precio_unitario ?? 0),
-        }))
+        factura.items.map((it: any, idx: number) => {
+          const sug = suggestSatKeyForDescription(it.descripcion);
+          return {
+            id: it.id,
+            localId: it.id || `item-${idx}-${Date.now()}`,
+            producto_id: it.producto_id || '',
+            linea_producto_id: it.linea_producto_id || it.producto?.linea_producto_id || '',
+            descripcion: it.descripcion || '',
+            detalle: it.detalle || '',
+            cantidad: String(it.cantidad ?? 1),
+            precio_unitario: String(it.precio_unitario ?? 0),
+            clave_prod_serv: it.clave_prod_serv || it.producto?.clave_prod_serv || sug.clave_prod_serv,
+            clave_unidad: it.clave_unidad || it.producto?.clave_unidad || sug.clave_unidad,
+            objeto_imp: it.objeto_imp || it.producto?.objeto_imp || sug.objeto_imp,
+          };
+        })
       );
     } else {
       const matchedProduct = catalogProducts.find(
         (p) => p.nombre === factura.descripcion && (!factura.linea_producto_id || p.lineaId === factura.linea_producto_id)
       );
+      const sug = suggestSatKeyForDescription(factura.descripcion);
       setItems([
         {
           localId: `legacy-${factura.id}`,
@@ -505,6 +653,9 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
           detalle: '',
           cantidad: '1',
           precio_unitario: factura.monto_total ? String(factura.monto_total) : '',
+          clave_prod_serv: matchedProduct?.clave_prod_serv || sug.clave_prod_serv,
+          clave_unidad: matchedProduct?.clave_unidad || sug.clave_unidad,
+          objeto_imp: matchedProduct?.objeto_imp || sug.objeto_imp,
         },
       ]);
     }
@@ -1015,6 +1166,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                             descripcion: fav.descripcion || fav.titulo || '',
                             fecha_vencimiento: formData.fecha_vencimiento,
                           });
+                          const sugFav = suggestSatKeyForDescription(fav.descripcion || fav.titulo || '');
                           setItems([
                             {
                               localId: `fav-${fav.id}-${Date.now()}`,
@@ -1024,6 +1176,9 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                               detalle: '',
                               cantidad: '1',
                               precio_unitario: fav.monto.toString(),
+                              clave_prod_serv: sugFav.clave_prod_serv,
+                              clave_unidad: sugFav.clave_unidad,
+                              objeto_imp: sugFav.objeto_imp,
                             },
                           ]);
                         }}
@@ -1099,7 +1254,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                 {editingId && printData?.requiere_cfdi && printData?.estatus_cfdi === 'EN_BORRADOR' && (
                   <button 
                     type="button"
-                    onClick={() => setIsTimbradoModalOpen(true)}
+                    onClick={openTimbradoModal}
                     className="flex items-center gap-2 px-3 py-1.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-md shadow-indigo-600/20 transition-colors"
                   >
                     <FileText className="w-4 h-4" /> Timbrar (SAT)
@@ -1166,6 +1321,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                 .map((i) => {
                   const cantidad = Math.max(0.01, parseFloat(i.cantidad) || 1);
                   const precio_unitario = Math.max(0, parseFloat(i.precio_unitario) || 0);
+                  const sug = suggestSatKeyForDescription(i.descripcion);
                   return {
                     producto_id: i.producto_id || null,
                     linea_producto_id: i.linea_producto_id || null,
@@ -1174,6 +1330,9 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     cantidad,
                     precio_unitario,
                     monto_total: Number((cantidad * precio_unitario).toFixed(2)),
+                    clave_prod_serv: i.clave_prod_serv || sug.clave_prod_serv,
+                    clave_unidad: i.clave_unidad || sug.clave_unidad,
+                    objeto_imp: i.objeto_imp || sug.objeto_imp,
                   };
                 });
 
@@ -1376,7 +1535,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                               <optgroup key={linea.id} label={linea.nombre}>
                                 {linea.productos.map((prod: any) => (
                                   <option key={prod.id} value={prod.id}>
-                                    {prod.nombre}{prod.precio_base ? ` — ${formatCurrency(prod.precio_base)}` : ''}
+                                    {prod.nombre}{prod.clave_prod_serv ? ` [SAT ${prod.clave_prod_serv}]` : ''}{prod.precio_base ? ` — ${formatCurrency(prod.precio_base)}` : ''}
                                   </option>
                                 ))}
                               </optgroup>
@@ -1448,6 +1607,68 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                             placeholder="Detalle adicional de este concepto (opcional, ej: 2 equipos HP, licencias incluidas...)"
                             className="w-full px-3 py-1.5 text-xs border border-dashed border-slate-200 rounded-lg focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-slate-600 bg-slate-50/40 placeholder:text-slate-400 disabled:opacity-60"
                           />
+                        </div>
+
+                        {/* Clasificación Fiscal SAT (CFDI 4.0) por concepto */}
+                        <div className="pt-2 border-t border-slate-100 grid grid-cols-12 gap-2 items-end">
+                          <div className="col-span-12 sm:col-span-7">
+                            <label className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#00015c]/80 mb-1">
+                              <ShieldCheck className="w-3 h-3 text-[#0070c0]" />
+                              Clave SAT (c_ClaveProdServ)
+                            </label>
+                            <SatClaveSelector
+                              compact
+                              disabled={isFinanciallyLocked}
+                              value={item.clave_prod_serv}
+                              onChange={(clave, suggestedUnit) => {
+                                setItems((prev) =>
+                                  prev.map((row) =>
+                                    row.localId === item.localId
+                                      ? {
+                                          ...row,
+                                          clave_prod_serv: clave,
+                                          ...(suggestedUnit ? { clave_unidad: suggestedUnit } : {}),
+                                        }
+                                      : row
+                                  )
+                                );
+                              }}
+                            />
+                          </div>
+                          <div className="col-span-6 sm:col-span-2">
+                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                              Unidad
+                            </label>
+                            <select
+                              disabled={isFinanciallyLocked}
+                              value={item.clave_unidad}
+                              onChange={(e) => handleItemFieldChange(item.localId, 'clave_unidad', e.target.value)}
+                              className="w-full px-2 py-1.5 text-xs font-mono font-semibold border border-slate-200 rounded-xl bg-white text-slate-700 outline-none focus:border-[#0070c0] disabled:bg-slate-50"
+                            >
+                              {SAT_CLAVES_UNIDAD.map((u) => (
+                                <option key={u.clave} value={u.clave}>
+                                  {u.clave}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="col-span-6 sm:col-span-3">
+                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                              Objeto Imp.
+                            </label>
+                            <select
+                              disabled={isFinanciallyLocked}
+                              value={item.objeto_imp}
+                              onChange={(e) => handleItemFieldChange(item.localId, 'objeto_imp', e.target.value)}
+                              className="w-full px-2 py-1.5 text-xs font-semibold border border-slate-200 rounded-xl bg-white text-slate-700 outline-none focus:border-[#0070c0] disabled:bg-slate-50"
+                            >
+                              {SAT_OBJETO_IMP.map((o) => (
+                                <option key={o.clave} value={o.clave}>
+                                  {o.clave} {o.clave === '02' ? 'IVA 16%' : o.clave === '01' ? 'No objeto' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         </div>
                       </div>
                     );
@@ -2086,150 +2307,568 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
         </div>
       )}
 
-      {/* Modal Timbrado CFDI 4.0 (Paso Intermedio del SAT) */}
-      {isTimbradoModalOpen && printData && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[70] flex items-center justify-center p-4 animate-in fade-in print:hidden">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden animate-in zoom-in-95 duration-200">
-            <div className="p-6 border-b border-slate-100 bg-indigo-50/50 flex justify-between items-center">
-              <div>
-                <h2 className="text-xl font-bold text-indigo-900 flex items-center gap-2">
-                  <FileText className="w-5 h-5 text-indigo-600" />
-                  Opciones de Timbrado SAT (CFDI 4.0)
-                </h2>
-                <p className="text-sm text-indigo-700/70 mt-1">
-                  Revisa los datos fiscales obligatorios para timbrar la factura de <strong>{printData.cliente.nombre}</strong>.
-                </p>
-              </div>
-            </div>
-            
-            <form onSubmit={async (e) => {
-              e.preventDefault();
-              setIsLoading(true);
-              
-              const res = await timbrarFacturaCFDI(editingId!, timbradoFormData);
-              
-              setIsLoading(false);
-              
-              if(res.success) {
-                showNotification('Factura timbrada exitosamente (CFDI 4.0)', 'success');
-                setIsTimbradoModalOpen(false);
-                setIsModalOpen(false);
-                setEditingId(null);
-              } else {
-                showNotification(res.error || 'Error al timbrar factura', 'error');
-              }
-            }} className="p-6 space-y-6">
-              
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                
-                <div className="space-y-4">
-                  <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider border-b border-slate-100 pb-2">Datos del Comprobante</h3>
-                  
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Uso de CFDI</label>
-                    <select 
-                      required
-                      value={timbradoFormData.uso_cfdi}
-                      onChange={e => setTimbradoFormData({...timbradoFormData, uso_cfdi: e.target.value})}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all"
-                    >
-                      <option value="G01">G01 - Adquisición de mercancías</option>
-                      <option value="G02">G02 - Devoluciones, descuentos o bonificaciones</option>
-                      <option value="G03">G03 - Gastos en general</option>
-                      <option value="I04">I04 - Equipo de computo y accesorios</option>
-                      <option value="P01">P01 - Por definir</option>
-                      <option value="S01">S01 - Sin efectos fiscales</option>
-                      <option value="CP01">CP01 - Pagos</option>
-                    </select>
-                  </div>
+      {/* Modal Timbrado CFDI 4.0 (Cumplimiento SAT México + Claves por Concepto) */}
+      {isTimbradoModalOpen && printData && (() => {
+        const compatibleUsos = getCompatibleUsosForRegimen(timbradoFormData.regimen_fiscal);
+        const monedaCFDI = printData.es_usa ? 'USD' : 'MXN';
+        const cfdiValidation = validateCfdi40Payload({
+          rfc: timbradoFormData.receptor_rfc,
+          razon_social: timbradoFormData.receptor_razon_social,
+          codigo_postal: timbradoFormData.receptor_cp,
+          regimen_fiscal: timbradoFormData.regimen_fiscal,
+          uso_cfdi: timbradoFormData.uso_cfdi,
+          metodo_pago: timbradoFormData.metodo_pago,
+          forma_pago: timbradoFormData.forma_pago,
+          moneda: monedaCFDI,
+          tipo_cambio: printData.es_usa ? parseFloat(timbradoFormData.tipo_cambio) || 0 : undefined,
+          items: timbradoItems,
+        });
 
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Régimen Fiscal (Receptor)</label>
-                    <select 
-                      required
-                      value={timbradoFormData.regimen_fiscal}
-                      onChange={e => setTimbradoFormData({...timbradoFormData, regimen_fiscal: e.target.value})}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all"
-                    >
-                      <option value="601">601 - General de Ley Personas Morales</option>
-                      <option value="603">603 - Personas Morales con Fines no Lucrativos</option>
-                      <option value="605">605 - Sueldos y Salarios e Ingresos Asimilados</option>
-                      <option value="612">612 - Personas Físicas con Actividades Empresariales</option>
-                      <option value="626">626 - Régimen Simplificado de Confianza (RESICO)</option>
-                    </select>
-                  </div>
+        // Cálculo en vivo de Subtotal / IVA 16% / Total
+        const previewTotals = timbradoItems.reduce(
+          (acc, it) => {
+            const lineAmount = (it.cantidad || 1) * (it.precio_unitario || 0);
+            const hasIva = it.objeto_imp === '02';
+            if (!hasIva) {
+              acc.subtotal += lineAmount;
+              acc.total += lineAmount;
+            } else if (timbradoFormData.iva_incluido) {
+              const base = lineAmount / 1.16;
+              acc.subtotal += base;
+              acc.iva += lineAmount - base;
+              acc.total += lineAmount;
+            } else {
+              const iva = lineAmount * 0.16;
+              acc.subtotal += lineAmount;
+              acc.iva += iva;
+              acc.total += lineAmount + iva;
+            }
+            return acc;
+          },
+          { subtotal: 0, iva: 0, total: 0 }
+        );
 
+        return (
+          <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-sm z-[70] flex items-center justify-center p-4 animate-in fade-in print:hidden">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200 animate-in zoom-in-95 duration-200">
+              {/* Header Movida CFDI 4.0 */}
+              <div className="px-6 py-4 bg-gradient-to-r from-[#00015c] to-[#0070c0] text-white flex items-start justify-between gap-4 shrink-0">
+                <div>
+                  <h2 className="text-lg font-extrabold flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-[#58b7ff]" />
+                    Opciones de Timbrado SAT (CFDI 4.0)
+                  </h2>
+                  <p className="text-xs text-blue-100 mt-0.5">
+                    Folio interno <strong>{printData.folio}</strong> · Emisor: <strong>DESTILOMX (DES170116QX1)</strong> · Moneda: <strong>{monedaCFDI}</strong>
+                  </p>
                 </div>
-
-                <div className="space-y-4">
-                  <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider border-b border-slate-100 pb-2">Opciones de Pago</h3>
-
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Forma de Pago</label>
-                    <select 
-                      required
-                      value={timbradoFormData.forma_pago}
-                      onChange={e => setTimbradoFormData({...timbradoFormData, forma_pago: e.target.value})}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all"
-                    >
-                      <option value="01">01 - Efectivo</option>
-                      <option value="02">02 - Cheque nominativo</option>
-                      <option value="03">03 - Transferencia electrónica de fondos</option>
-                      <option value="04">04 - Tarjeta de crédito</option>
-                      <option value="28">28 - Tarjeta de débito</option>
-                      <option value="99">99 - Por definir</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Método de Pago</label>
-                    <select 
-                      required
-                      value={timbradoFormData.metodo_pago}
-                      onChange={e => setTimbradoFormData({...timbradoFormData, metodo_pago: e.target.value})}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all"
-                    >
-                      <option value="PUE">PUE - Pago en una sola exhibición</option>
-                      <option value="PPD">PPD - Pago en parcialidades o diferido</option>
-                    </select>
-                  </div>
-                </div>
-
-              </div>
-
-              <div className="pt-4 border-t border-slate-100">
-                <label className="block text-sm font-medium text-slate-700 mb-1">Clave SAT (Producto / Servicio)</label>
-                <input 
-                  type="text" 
-                  required
-                  value={timbradoFormData.clave_producto}
-                  onChange={e => setTimbradoFormData({...timbradoFormData, clave_producto: e.target.value})}
-                  className="w-full md:w-1/2 px-3 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all font-mono"
-                  placeholder="Ej: 80141627"
-                />
-                <p className="text-xs text-slate-500 mt-1">Por defecto: 80141627 (Servicios de publicidad y relaciones públicas)</p>
-              </div>
-
-              <div className="flex gap-3 pt-6 border-t border-slate-100">
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   onClick={() => setIsTimbradoModalOpen(false)}
-                  className="flex-1 px-4 py-2.5 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl font-medium transition-colors"
+                  className="p-1.5 rounded-lg hover:bg-white/15 transition-colors cursor-pointer"
                 >
-                  Cancelar
-                </button>
-                <button 
-                  type="submit" 
-                  disabled={isLoading}
-                  className="flex-1 px-4 py-2.5 text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl font-bold transition-colors shadow-lg shadow-indigo-600/30 disabled:opacity-70 flex items-center justify-center gap-2"
-                >
-                  {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Confirmar y Timbrar'}
+                  <X className="w-5 h-5" />
                 </button>
               </div>
-            </form>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!cfdiValidation.valid) {
+                    showNotification(cfdiValidation.errors[0] || 'Revisa los campos fiscales SAT', 'error');
+                    return;
+                  }
+                  setIsLoading(true);
+
+                  const res = await timbrarFacturaCFDI(editingId!, {
+                    uso_cfdi: timbradoFormData.uso_cfdi,
+                    regimen_fiscal: timbradoFormData.regimen_fiscal,
+                    forma_pago: timbradoFormData.forma_pago,
+                    metodo_pago: timbradoFormData.metodo_pago,
+                    exportacion: timbradoFormData.exportacion,
+                    tipo_cambio: printData.es_usa ? parseFloat(timbradoFormData.tipo_cambio) || null : null,
+                    iva_incluido: timbradoFormData.iva_incluido,
+                    enviar_al_cliente: timbradoFormData.enviar_al_cliente,
+                    receptor: {
+                      rfc_taxid: timbradoFormData.receptor_rfc.trim().toUpperCase(),
+                      razon_social: timbradoFormData.receptor_razon_social.trim(),
+                      codigo_postal: timbradoFormData.receptor_cp.trim(),
+                      email: timbradoFormData.receptor_email.trim(),
+                    },
+                    items: timbradoItems,
+                  });
+
+                  setIsLoading(false);
+
+                  if (res.success) {
+                    showNotification('Factura timbrada exitosamente ante el SAT (CFDI 4.0)', 'success');
+                    setIsTimbradoModalOpen(false);
+                    setIsModalOpen(false);
+                    setEditingId(null);
+                  } else {
+                    showNotification(res.error || 'Error al timbrar factura', 'error');
+                  }
+                }}
+                className="flex-1 overflow-y-auto p-6 space-y-5"
+              >
+                {/* 1. Datos Fiscales del Receptor (CSF SAT 4.0) */}
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-extrabold text-[#00015c] uppercase tracking-wider flex items-center gap-1.5">
+                      1. Datos Fiscales del Receptor (Constancia de Situación Fiscal)
+                    </h3>
+                    <span className="text-[11px] text-slate-500">Se guardan automáticamente en el perfil del cliente</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div className="md:col-span-3">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">RFC Receptor *</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={13}
+                        value={timbradoFormData.receptor_rfc}
+                        onChange={(e) => {
+                          const rfc = e.target.value.toUpperCase().replace(/[^A-ZÑ&0-9]/g, '');
+                          const isGeneric = rfc === 'XAXX010101000' || rfc === 'XEXX010101000';
+                          setTimbradoFormData((prev) => ({
+                            ...prev,
+                            receptor_rfc: rfc,
+                            ...(isGeneric ? { regimen_fiscal: '616', uso_cfdi: 'S01' } : {}),
+                          }));
+                        }}
+                        placeholder="Ej: ABC123456T1B"
+                        className="w-full px-3 py-2 text-xs font-mono font-bold uppercase border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] focus:ring-2 focus:ring-[#0070c0]/20 outline-none"
+                      />
+                    </div>
+
+                    <div className="md:col-span-5">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Razón Social / Nombre (sin S.A. de C.V.) *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={timbradoFormData.receptor_razon_social}
+                        onChange={(e) =>
+                          setTimbradoFormData({ ...timbradoFormData, receptor_razon_social: e.target.value })
+                        }
+                        placeholder="EXACTO COMO EN LA CSF (MAYÚSCULAS)"
+                        className="w-full px-3 py-2 text-xs font-semibold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] focus:ring-2 focus:ring-[#0070c0]/20 outline-none"
+                      />
+                      {hasCorporateSuffixWarning(timbradoFormData.receptor_razon_social) && (
+                        <p className="text-[11px] text-amber-700 mt-1 flex items-center gap-1">
+                          <Info className="w-3 h-3 shrink-0" />
+                          SAT 4.0 enviará: <strong className="font-mono">{normalizeLegalNameForSAT(timbradoFormData.receptor_razon_social)}</strong>
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">C.P. Fiscal *</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={5}
+                        value={timbradoFormData.receptor_cp}
+                        onChange={(e) =>
+                          setTimbradoFormData({
+                            ...timbradoFormData,
+                            receptor_cp: e.target.value.replace(/\D/g, '').slice(0, 5),
+                          })
+                        }
+                        placeholder="03810"
+                        className="w-full px-3 py-2 text-xs font-mono font-bold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] focus:ring-2 focus:ring-[#0070c0]/20 outline-none"
+                      />
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Correo envío</label>
+                      <input
+                        type="email"
+                        value={timbradoFormData.receptor_email}
+                        onChange={(e) =>
+                          setTimbradoFormData({ ...timbradoFormData, receptor_email: e.target.value })
+                        }
+                        placeholder="cliente@..."
+                        className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] focus:ring-2 focus:ring-[#0070c0]/20 outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Datos del Comprobante y Reglas de Pago SAT 4.0 */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="rounded-2xl border border-slate-200 p-4 space-y-3 bg-white">
+                    <h3 className="text-xs font-extrabold text-[#00015c] uppercase tracking-wider border-b border-slate-100 pb-2">
+                      2. Datos del Comprobante
+                    </h3>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Régimen Fiscal (Receptor) *</label>
+                      <select
+                        required
+                        value={timbradoFormData.regimen_fiscal}
+                        onChange={(e) => {
+                          const nextReg = e.target.value;
+                          const compat = getCompatibleUsosForRegimen(nextReg);
+                          const nextUso = isUsoCompatibleWithRegimen(timbradoFormData.uso_cfdi, nextReg)
+                            ? timbradoFormData.uso_cfdi
+                            : compat[0]?.clave || 'S01';
+                          setTimbradoFormData({
+                            ...timbradoFormData,
+                            regimen_fiscal: nextReg,
+                            uso_cfdi: nextUso,
+                          });
+                        }}
+                        className="w-full px-3 py-2 text-xs font-medium border border-slate-200 rounded-xl bg-white focus:ring-2 focus:ring-[#0070c0]/20 focus:border-[#0070c0] outline-none"
+                      >
+                        {SAT_REGIMENES_FISCALES.map((r) => (
+                          <option key={r.clave} value={r.clave}>
+                            {r.clave} - {r.descripcion}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Uso de CFDI * <span className="text-[10px] font-normal text-emerald-700">(filtrado compatible con régimen {timbradoFormData.regimen_fiscal})</span>
+                      </label>
+                      <select
+                        required
+                        value={timbradoFormData.uso_cfdi}
+                        onChange={(e) => setTimbradoFormData({ ...timbradoFormData, uso_cfdi: e.target.value })}
+                        className="w-full px-3 py-2 text-xs font-medium border border-slate-200 rounded-xl bg-white focus:ring-2 focus:ring-[#0070c0]/20 focus:border-[#0070c0] outline-none"
+                      >
+                        {compatibleUsos.map((u) => (
+                          <option key={u.clave} value={u.clave}>
+                            {u.clave} - {u.descripcion}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Exportación (CFDI 4.0)</label>
+                      <select
+                        value={timbradoFormData.exportacion}
+                        onChange={(e) => setTimbradoFormData({ ...timbradoFormData, exportacion: e.target.value })}
+                        className="w-full px-3 py-2 text-xs font-medium border border-slate-200 rounded-xl bg-white focus:ring-2 focus:ring-[#0070c0]/20 focus:border-[#0070c0] outline-none"
+                      >
+                        {SAT_EXPORTACION.map((exp) => (
+                          <option key={exp.clave} value={exp.clave}>
+                            {exp.descripcion}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 p-4 space-y-3 bg-white">
+                    <h3 className="text-xs font-extrabold text-[#00015c] uppercase tracking-wider border-b border-slate-100 pb-2">
+                      3. Método y Forma de Pago
+                    </h3>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Método de Pago *</label>
+                      <select
+                        required
+                        value={timbradoFormData.metodo_pago}
+                        onChange={(e) => {
+                          const nextMethod = e.target.value;
+                          const nextForma =
+                            nextMethod === 'PPD'
+                              ? '99'
+                              : timbradoFormData.forma_pago === '99'
+                                ? '03'
+                                : timbradoFormData.forma_pago;
+                          setTimbradoFormData({
+                            ...timbradoFormData,
+                            metodo_pago: nextMethod,
+                            forma_pago: nextForma,
+                          });
+                        }}
+                        className="w-full px-3 py-2 text-xs font-medium border border-slate-200 rounded-xl bg-white focus:ring-2 focus:ring-[#0070c0]/20 focus:border-[#0070c0] outline-none"
+                      >
+                        {SAT_METODOS_PAGO.map((m) => (
+                          <option key={m.clave} value={m.clave}>
+                            {m.descripcion}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Forma de Pago *</label>
+                      <select
+                        required
+                        disabled={timbradoFormData.metodo_pago === 'PPD'}
+                        value={timbradoFormData.forma_pago}
+                        onChange={(e) => setTimbradoFormData({ ...timbradoFormData, forma_pago: e.target.value })}
+                        className="w-full px-3 py-2 text-xs font-medium border border-slate-200 rounded-xl bg-white focus:ring-2 focus:ring-[#0070c0]/20 focus:border-[#0070c0] outline-none disabled:bg-slate-50 disabled:text-slate-600"
+                      >
+                        {SAT_FORMAS_PAGO.filter((fp) =>
+                          timbradoFormData.metodo_pago === 'PPD' ? fp.clave === '99' : fp.clave !== '99'
+                        ).map((fp) => (
+                          <option key={fp.clave} value={fp.clave}>
+                            {fp.clave} - {fp.descripcion}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        {timbradoFormData.metodo_pago === 'PPD'
+                          ? 'Regla SAT: PPD exige Forma 99 (Por definir) y emitir REP al cobrar.'
+                          : 'Regla SAT: PUE requiere forma real (ej. 03 SPEI o 31 PayPal/Stripe).'}
+                      </p>
+                    </div>
+
+                    {printData.es_usa && (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Tipo de Cambio DOF (MXN por 1 USD) *</label>
+                        <input
+                          type="number"
+                          step="0.0001"
+                          min="1"
+                          required
+                          value={timbradoFormData.tipo_cambio}
+                          onChange={(e) => setTimbradoFormData({ ...timbradoFormData, tipo_cambio: e.target.value })}
+                          className="w-full px-3 py-2 text-xs font-mono font-bold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 4. Claves SAT por Concepto (Multi-producto) */}
+                <div className="rounded-2xl border border-[#0070c0]/25 bg-gradient-to-br from-[#00015c]/[0.02] to-[#0070c0]/[0.04] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-extrabold text-[#00015c] uppercase tracking-wider flex items-center gap-1.5">
+                        <Package className="w-4 h-4 text-[#0070c0]" />
+                        4. Claves SAT por Concepto ({timbradoItems.length} {timbradoItems.length === 1 ? 'servicio' : 'servicios'})
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Cada concepto lleva su propia Clave SAT, Unidad y Objeto de Impuesto al timbrar ante Facturapi.
+                      </p>
+                    </div>
+
+                    {/* Toggle +16% IVA vs IVA Incluido */}
+                    <div className="inline-flex rounded-xl bg-white border border-slate-200 p-0.5 shadow-xs">
+                      <button
+                        type="button"
+                        onClick={() => setTimbradoFormData({ ...timbradoFormData, iva_incluido: false })}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                          !timbradoFormData.iva_incluido
+                            ? 'bg-[#00015c] text-white'
+                            : 'text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        Precio + 16% IVA
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTimbradoFormData({ ...timbradoFormData, iva_incluido: true })}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                          timbradoFormData.iva_incluido
+                            ? 'bg-[#00015c] text-white'
+                            : 'text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        IVA ya incluido
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {timbradoItems.map((it, idx) => {
+                      const lineBase = (it.cantidad || 1) * (it.precio_unitario || 0);
+                      return (
+                        <div
+                          key={`${it.id || 'row'}-${idx}`}
+                          className="bg-white rounded-xl border border-slate-200 p-3 space-y-2.5 shadow-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#0070c0] mr-2">
+                                Concepto #{idx + 1}
+                              </span>
+                              <span className="text-xs font-bold text-slate-800">{it.descripcion}</span>
+                              {it.detalle && (
+                                <span className="text-[11px] text-slate-500 ml-1.5">({it.detalle})</span>
+                              )}
+                            </div>
+                            <div className="text-xs font-mono font-bold text-slate-700 shrink-0">
+                              {it.cantidad} × {formatCurrency(it.precio_unitario)} ={' '}
+                              <span className="text-[#00015c]">{formatCurrency(lineBase)}</span>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                            <div className="md:col-span-6">
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Clave SAT Producto/Servicio (8 dígitos) *
+                              </label>
+                              <SatClaveSelector
+                                compact
+                                value={it.clave_prod_serv}
+                                onChange={(clave, suggestedUnit) => {
+                                  setTimbradoItems((prev) =>
+                                    prev.map((row, rIdx) =>
+                                      rIdx === idx
+                                        ? {
+                                            ...row,
+                                            clave_prod_serv: clave,
+                                            ...(suggestedUnit ? { clave_unidad: suggestedUnit } : {}),
+                                          }
+                                        : row
+                                    )
+                                  );
+                                }}
+                              />
+                            </div>
+                            <div className="md:col-span-3">
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Unidad SAT *
+                              </label>
+                              <select
+                                value={it.clave_unidad}
+                                onChange={(e) =>
+                                  setTimbradoItems((prev) =>
+                                    prev.map((row, rIdx) =>
+                                      rIdx === idx ? { ...row, clave_unidad: e.target.value } : row
+                                    )
+                                  )
+                                }
+                                className="w-full px-2.5 py-1.5 text-xs font-semibold border border-slate-200 rounded-xl bg-white outline-none focus:border-[#0070c0]"
+                              >
+                                {SAT_CLAVES_UNIDAD.map((u) => (
+                                  <option key={u.clave} value={u.clave}>
+                                    {u.clave} — {u.nombre}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="md:col-span-3">
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Objeto de Impuesto *
+                              </label>
+                              <select
+                                value={it.objeto_imp}
+                                onChange={(e) =>
+                                  setTimbradoItems((prev) =>
+                                    prev.map((row, rIdx) =>
+                                      rIdx === idx ? { ...row, objeto_imp: e.target.value } : row
+                                    )
+                                  )
+                                }
+                                className="w-full px-2.5 py-1.5 text-xs font-semibold border border-slate-200 rounded-xl bg-white outline-none focus:border-[#0070c0]"
+                              >
+                                {SAT_OBJETO_IMP.map((o) => (
+                                  <option key={o.clave} value={o.clave}>
+                                    {o.clave} — {o.clave === '02' ? 'Sí objeto (IVA 16%)' : o.clave === '01' ? 'No objeto' : o.descripcion}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Resumen de Importes a Timbrar */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#0070c0]/15">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={timbradoFormData.enviar_al_cliente}
+                        onChange={(e) =>
+                          setTimbradoFormData({ ...timbradoFormData, enviar_al_cliente: e.target.checked })
+                        }
+                        className="w-4 h-4 rounded accent-[#0070c0]"
+                      />
+                      <Mail className="w-3.5 h-3.5 text-[#0070c0]" />
+                      Enviar PDF + XML automáticamente por correo al cliente
+                    </label>
+
+                    <div className="flex items-center gap-4 text-xs bg-white px-4 py-2 rounded-xl border border-slate-200 shadow-xs">
+                      <div>
+                        <span className="text-slate-500">Subtotal:</span>{' '}
+                        <strong className="font-mono text-slate-800">{formatCurrency(previewTotals.subtotal)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">IVA 16%:</span>{' '}
+                        <strong className="font-mono text-slate-800">{formatCurrency(previewTotals.iva)}</strong>
+                      </div>
+                      <div className="pl-3 border-l border-slate-200">
+                        <span className="text-slate-500">Total CFDI:</span>{' '}
+                        <strong className="font-mono text-sm text-[#00015c]">
+                          {formatCurrency(previewTotals.total)} {monedaCFDI}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 5. Semáforo de Validación SAT CFDI 4.0 */}
+                {!cfdiValidation.valid ? (
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-3.5 space-y-1.5">
+                    <div className="text-xs font-extrabold text-red-800 flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      Requisitos SAT CFDI 4.0 pendientes ({cfdiValidation.errors.length})
+                    </div>
+                    <ul className="list-disc pl-5 text-xs text-red-700 space-y-0.5">
+                      {cfdiValidation.errors.map((err, i) => (
+                        <li key={i}>{err}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-3 space-y-1">
+                    <div className="text-xs font-extrabold text-emerald-800 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                      Cumplimiento SAT CFDI 4.0 verificado — Listo para timbrar ante Facturapi
+                    </div>
+                    {cfdiValidation.warnings.length > 0 && (
+                      <ul className="list-disc pl-5 text-[11px] text-amber-800 space-y-0.5">
+                        {cfdiValidation.warnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex gap-3 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setIsTimbradoModalOpen(false)}
+                    className="flex-1 px-4 py-2.5 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl font-semibold text-sm transition-colors cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isLoading || !cfdiValidation.valid}
+                    className="flex-1 px-4 py-2.5 text-white bg-gradient-to-r from-[#00015c] to-[#0070c0] hover:opacity-95 rounded-xl font-bold text-sm transition-all shadow-lg shadow-[#00015c]/25 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {isLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" /> Timbrando ante el SAT...
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-4 h-4" /> Confirmar y Timbrar CFDI 4.0
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Bloque imprimible de factura (oculto en pantalla) */}
       <div className="hidden print:block p-0 print-invoice-wrapper">

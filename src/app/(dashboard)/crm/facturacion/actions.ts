@@ -3,8 +3,15 @@
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { MetodoPagoCFDI } from "@prisma/client";
+import {
+  getSatUnitName,
+  normalizeLegalNameForSAT,
+  suggestSatKeyForDescription,
+  validateCfdi40Payload,
+} from "@/lib/fiscal/satCatalogos";
 
 export type FacturaItemInput = {
+  id?: string | null;
   producto_id?: string | null;
   linea_producto_id?: string | null;
   descripcion: string;
@@ -12,6 +19,9 @@ export type FacturaItemInput = {
   cantidad: number;
   precio_unitario: number;
   monto_total?: number;
+  clave_prod_serv?: string | null;
+  clave_unidad?: string | null;
+  objeto_imp?: string | null;
 };
 
 function normalizeFacturaItems(items?: FacturaItemInput[]) {
@@ -22,15 +32,20 @@ function normalizeFacturaItems(items?: FacturaItemInput[]) {
       const cantidad = Math.max(0.01, Number(item.cantidad) || 1);
       const precio_unitario = Math.max(0, Number(item.precio_unitario) || 0);
       const monto_total = Number((cantidad * precio_unitario).toFixed(2));
+      const descripcion = item.descripcion?.trim() || 'Concepto';
+      const suggested = suggestSatKeyForDescription(descripcion);
       return {
         producto_id: item.producto_id || null,
         linea_producto_id: item.linea_producto_id || null,
-        descripcion: item.descripcion?.trim() || 'Concepto',
+        descripcion,
         detalle: item.detalle?.trim() || null,
         cantidad,
         precio_unitario,
         monto_total,
         orden: index,
+        clave_prod_serv: item.clave_prod_serv?.trim() || suggested.clave_prod_serv,
+        clave_unidad: item.clave_unidad?.trim() || suggested.clave_unidad || 'E48',
+        objeto_imp: item.objeto_imp?.trim() || suggested.objeto_imp || '02',
       };
     });
 }
@@ -272,100 +287,210 @@ export async function solicitarFacturacionCFDI(facturaId: string) {
   }
 }
 
+export type TimbradoItemOverride = {
+  id?: string | null;
+  orden?: number;
+  descripcion: string;
+  detalle?: string | null;
+  cantidad: number;
+  precio_unitario: number;
+  clave_prod_serv: string;
+  clave_unidad: string;
+  objeto_imp: string;
+};
+
 export async function timbrarFacturaCFDI(facturaId: string, timbradoData: {
   uso_cfdi: string;
   regimen_fiscal: string;
   forma_pago: string;
   metodo_pago: string;
-  clave_producto: string;
-  clave_unidad?: string;
+  exportacion?: string;
+  tipo_cambio?: number | null;
   iva_incluido?: boolean;
   enviar_al_cliente?: boolean;
+  receptor?: {
+    rfc_taxid?: string;
+    razon_social?: string;
+    codigo_postal?: string;
+    email?: string;
+  };
+  items?: TimbradoItemOverride[];
+  // Compatibilidad hacia atrás si llega una sola clave global
+  clave_producto?: string;
+  clave_unidad?: string;
 }) {
   try {
+    const factura = await prisma.factura.findUnique({
+      where: { id: facturaId },
+      include: {
+        cliente: true,
+        items: {
+          orderBy: { orden: 'asc' },
+          include: {
+            producto: {
+              select: { clave_prod_serv: true, clave_unidad: true, objeto_imp: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!factura) throw new Error("Factura no encontrada");
+
+    // 1. Resolver datos fiscales del receptor (permitiendo corrección rápida desde el modal)
+    const rfcFinal = (timbradoData.receptor?.rfc_taxid ?? factura.cliente.rfc_taxid ?? '').trim().toUpperCase();
+    const razonRaw = (timbradoData.receptor?.razon_social ?? factura.cliente.razon_social ?? factura.cliente.nombre ?? '').trim();
+    const cpFinal = (timbradoData.receptor?.codigo_postal ?? factura.cliente.codigo_postal ?? '').trim();
+    const emailFinal = (timbradoData.receptor?.email ?? factura.cliente.email ?? '').trim() || undefined;
+
+    // 2. Resolver conceptos con claves SAT individuales por producto/servicio
+    const fallbackProdKey = timbradoData.clave_producto?.trim();
+    const fallbackUnitKey = timbradoData.clave_unidad?.trim() || 'E48';
+
+    const resolvedItems: TimbradoItemOverride[] =
+      Array.isArray(timbradoData.items) && timbradoData.items.length > 0
+        ? timbradoData.items.map((it, idx) => {
+            const sug = suggestSatKeyForDescription(it.descripcion);
+            return {
+              id: it.id || null,
+              orden: it.orden ?? idx,
+              descripcion: it.descripcion.trim(),
+              detalle: it.detalle?.trim() || null,
+              cantidad: Math.max(0.01, Number(it.cantidad) || 1),
+              precio_unitario: Math.max(0, Number(it.precio_unitario) || 0),
+              clave_prod_serv: (it.clave_prod_serv || fallbackProdKey || sug.clave_prod_serv).trim(),
+              clave_unidad: (it.clave_unidad || fallbackUnitKey || sug.clave_unidad).trim(),
+              objeto_imp: (it.objeto_imp || sug.objeto_imp || '02').trim(),
+            };
+          })
+        : factura.items && factura.items.length > 0
+          ? factura.items.map((it, idx) => {
+              const sug = suggestSatKeyForDescription(it.descripcion);
+              return {
+                id: it.id,
+                orden: idx,
+                descripcion: it.descripcion,
+                detalle: it.detalle,
+                cantidad: it.cantidad || 1,
+                precio_unitario: it.precio_unitario,
+                clave_prod_serv: (it.clave_prod_serv || it.producto?.clave_prod_serv || fallbackProdKey || sug.clave_prod_serv).trim(),
+                clave_unidad: (it.clave_unidad || it.producto?.clave_unidad || fallbackUnitKey || sug.clave_unidad).trim(),
+                objeto_imp: (it.objeto_imp || it.producto?.objeto_imp || sug.objeto_imp || '02').trim(),
+              };
+            })
+          : [
+              (() => {
+                const desc = factura.descripcion || 'Servicios profesionales';
+                const sug = suggestSatKeyForDescription(desc);
+                return {
+                  orden: 0,
+                  descripcion: desc,
+                  detalle: null,
+                  cantidad: 1,
+                  precio_unitario: factura.monto_total,
+                  clave_prod_serv: (fallbackProdKey || sug.clave_prod_serv).trim(),
+                  clave_unidad: (fallbackUnitKey || sug.clave_unidad).trim(),
+                  objeto_imp: sug.objeto_imp || '02',
+                };
+              })(),
+            ];
+
+    // 3. Validación estricta SAT CFDI 4.0 ANTES de llamar a Facturapi
+    const moneda = factura.es_usa ? 'USD' : 'MXN';
+    const validation = validateCfdi40Payload({
+      rfc: rfcFinal,
+      razon_social: razonRaw,
+      codigo_postal: cpFinal,
+      regimen_fiscal: timbradoData.regimen_fiscal,
+      uso_cfdi: timbradoData.uso_cfdi,
+      metodo_pago: timbradoData.metodo_pago,
+      forma_pago: timbradoData.forma_pago,
+      moneda,
+      tipo_cambio: timbradoData.tipo_cambio,
+      items: resolvedItems,
+    });
+
+    if (!validation.valid) {
+      return {
+        success: false,
+        error: `Validación SAT CFDI 4.0: ${validation.errors.join(' • ')}`,
+      };
+    }
+
+    const legalNameSAT = validation.normalizedLegalName || normalizeLegalNameForSAT(razonRaw);
+
+    // 4. Guardar datos fiscales actualizados en Cliente y claves SAT en FacturaItem
+    await prisma.cliente.update({
+      where: { id: factura.cliente_id },
+      data: {
+        regimen_fiscal: timbradoData.regimen_fiscal,
+        ...(rfcFinal && { rfc_taxid: rfcFinal }),
+        ...(legalNameSAT && { razon_social: legalNameSAT }),
+        ...(cpFinal && { codigo_postal: cpFinal }),
+        ...(emailFinal && { email: emailFinal }),
+      },
+    });
+
+    for (const it of resolvedItems) {
+      if (it.id) {
+        await prisma.facturaItem
+          .update({
+            where: { id: it.id },
+            data: {
+              clave_prod_serv: it.clave_prod_serv,
+              clave_unidad: it.clave_unidad,
+              objeto_imp: it.objeto_imp,
+            },
+          })
+          .catch(() => null);
+      }
+    }
+
+    // 5. Inicializar cliente Facturapi y crear receptor conforme a CSF 4.0
     const { getFacturapiClient } = await import('@/lib/facturapi');
     const { uploadFiscalDocument } = await import('@/lib/fiscal/storageHelper');
     const facturapi = await getFacturapiClient();
 
-    const factura = await prisma.factura.findUnique({
-      where: { id: facturaId },
-      include: { cliente: true, items: { orderBy: { orden: 'asc' } } }
-    });
-
-    if (!factura) throw new Error("Factura no encontrada");
-    if (!factura.cliente.rfc_taxid || !factura.cliente.codigo_postal) {
-      throw new Error("El cliente debe tener RFC y Código Postal configurados en su perfil para poder facturar.");
-    }
-
-    // Actualizar datos fiscales del cliente en la DB
-    await prisma.cliente.update({
-      where: { id: factura.cliente_id },
-      data: { regimen_fiscal: timbradoData.regimen_fiscal }
-    });
-
-    // 1. Crear o encontrar cliente en Facturapi
     const customer = await facturapi.customers.create({
-      legal_name: factura.cliente.razon_social || factura.cliente.nombre,
-      tax_id: factura.cliente.rfc_taxid.toUpperCase().trim(),
+      legal_name: legalNameSAT,
+      tax_id: rfcFinal,
       tax_system: timbradoData.regimen_fiscal,
       address: {
-        zip: factura.cliente.codigo_postal.trim()
+        zip: cpFinal,
       },
-      email: factura.cliente.email || undefined
+      email: emailFinal,
     });
 
-    // 2. Construir conceptos CFDI 4.0 (por defecto +16% IVA sobre precio base, unit_key E48 Unidad de servicio)
-    const unitKey = timbradoData.clave_unidad || 'E48';
+    // 6. Construir conceptos CFDI 4.0 individuales (cada uno con su clave SAT, unidad y objeto de impuesto)
     const taxIncluded = timbradoData.iva_incluido === true;
-    const invoiceItems: Array<{
-      quantity: number;
-      product: {
-        description: string;
-        product_key: string;
-        unit_key: string;
-        price: number;
-        tax_included: boolean;
-        taxes: Array<{ type: 'IVA'; rate: number }>;
-      };
-    }> = [];
-
-    if (factura.items && factura.items.length > 0) {
-      for (const item of factura.items) {
-        const desc = item.detalle ? `${item.descripcion} - ${item.detalle}` : item.descripcion;
-        invoiceItems.push({
-          quantity: item.cantidad || 1,
-          product: {
-            description: desc.slice(0, 990),
-            product_key: timbradoData.clave_producto,
-            unit_key: unitKey,
-            price: item.precio_unitario,
-            tax_included: taxIncluded,
-            taxes: [{ type: 'IVA', rate: 0.16 }],
-          },
-        });
-      }
-    } else {
-      invoiceItems.push({
-        quantity: 1,
+    const invoiceItems = resolvedItems.map((it) => {
+      const desc = it.detalle ? `${it.descripcion} - ${it.detalle}` : it.descripcion;
+      const appliesIva = it.objeto_imp === '02';
+      return {
+        quantity: it.cantidad,
         product: {
-          description: (factura.descripcion || 'Servicios profesionales').slice(0, 990),
-          product_key: timbradoData.clave_producto,
-          unit_key: unitKey,
-          price: factura.monto_total,
+          description: desc.slice(0, 990),
+          product_key: it.clave_prod_serv,
+          unit_key: it.clave_unidad,
+          unit_name: getSatUnitName(it.clave_unidad),
+          price: it.precio_unitario,
+          taxability: it.objeto_imp,
           tax_included: taxIncluded,
-          taxes: [{ type: 'IVA', rate: 0.16 }],
+          taxes: appliesIva ? [{ type: 'IVA', rate: 0.16 }] : [],
         },
-      });
-    }
+      };
+    });
 
-    // 3. Timbrar Factura CFDI 4.0 ante el SAT vía Facturapi
+    // 7. Timbrar Factura CFDI 4.0 ante el SAT vía Facturapi
     const invoice = await facturapi.invoices.create({
       customer: customer.id,
       items: invoiceItems as any,
       use: timbradoData.uso_cfdi,
       payment_form: timbradoData.forma_pago,
       payment_method: timbradoData.metodo_pago,
-      currency: factura.es_usa ? 'USD' : 'MXN',
+      currency: moneda,
+      ...(moneda === 'USD' && timbradoData.tipo_cambio ? { exchange: Number(timbradoData.tipo_cambio) } : {}),
+      export: timbradoData.exportacion || (factura.es_usa ? '04' : '01'),
     });
 
     // 4. Descargar PDF y XML reales y archivarlos en Supabase Storage
@@ -423,9 +548,9 @@ export async function timbrarFacturaCFDI(facturaId: string, timbradoData: {
     }
 
     // 5. Enviar automáticamente al cliente si tiene correo y se solicitó
-    if (timbradoData.enviar_al_cliente !== false && factura.cliente.email) {
+    if (timbradoData.enviar_al_cliente !== false && emailFinal) {
       try {
-        await facturapi.invoices.sendByEmail(invoice.id);
+        await facturapi.invoices.sendByEmail(invoice.id, { email: emailFinal });
       } catch (mailErr) {
         console.warn('[Facturapi] Timbrada OK pero falló sendByEmail:', mailErr);
       }
@@ -448,13 +573,15 @@ export async function timbrarFacturaCFDI(facturaId: string, timbradoData: {
       }
     });
 
+    const satKeysSummary = Array.from(new Set(resolvedItems.map((i) => i.clave_prod_serv))).join(', ');
+
     await prisma.agentActivityLog
       .create({
         data: {
           agent_key: 'factura',
           tipo: 'ok',
           titulo: `CFDI 4.0 timbrado en Facturapi · ${updatedFactura.folio_fiscal} (${factura.cliente.empresa || factura.cliente.nombre})`,
-          detalle: `UUID: ${invoice.uuid} · Total: $${updatedFactura.monto_total.toFixed(2)}`,
+          detalle: `UUID: ${invoice.uuid} · Total: $${updatedFactura.monto_total.toFixed(2)} ${moneda} · Conceptos: ${resolvedItems.length} · Claves SAT: ${satKeysSummary}`,
           referencia_tipo: 'FACTURA',
           referencia_id: updatedFactura.id,
           ejecutado_por: 'Facturapi CFDI 4.0',

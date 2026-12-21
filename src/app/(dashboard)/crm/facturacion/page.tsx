@@ -18,7 +18,17 @@ export default async function FacturacionPage() {
         items: {
           orderBy: { orden: 'asc' },
           include: {
-            producto: { select: { id: true, nombre: true, precio_base: true, linea_producto_id: true } }
+            producto: {
+              select: {
+                id: true,
+                nombre: true,
+                precio_base: true,
+                linea_producto_id: true,
+                clave_prod_serv: true,
+                clave_unidad: true,
+                objeto_imp: true,
+              }
+            }
           }
         }
       },
