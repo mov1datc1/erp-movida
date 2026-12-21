@@ -1,50 +1,89 @@
-import React from "react";
-import { Search, FileText, Send, CheckCircle, XCircle } from "lucide-react";
-import { prisma } from "@/lib/prisma";
-import NuevaCotizacionBoton from "./NuevaCotizacionBoton";
-import CotizacionesList from "./CotizacionesList";
+import React from 'react';
+import { prisma } from '@/lib/prisma';
+import { CotizacionesClient } from './CotizacionesClient';
 
 export const dynamic = 'force-dynamic';
 
-export default async function CotizacionesPage() {
+export default async function CotizacionesPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ nueva?: string; oportunidadId?: string; clienteId?: string }>;
+}) {
+  const sp = searchParams ? await searchParams : {};
+
   let cotizaciones: any[] = [];
   let clientes: any[] = [];
-  let errorMsg = null;
+  let oportunidades: any[] = [];
+  let catalog: any[] = [];
+  let proyectos: any[] = [];
+  let errorMsg: string | null = null;
+
   try {
-    cotizaciones = await prisma.cotizacion.findMany({
-      include: { cliente: true },
-      orderBy: { createdAt: 'desc' }
-    });
-    clientes = await prisma.cliente.findMany({
-      select: { id: true, nombre: true, empresa: true },
-      orderBy: { nombre: 'asc' }
-    });
+    [cotizaciones, clientes, oportunidades, catalog, proyectos] = await Promise.all([
+      prisma.cotizacion.findMany({
+        include: {
+          cliente: { select: { id: true, nombre: true, empresa: true, email: true } },
+          oportunidad: { select: { id: true, titulo: true, etapa: true, valor_estimado: true } },
+          proyecto: { select: { id: true, codigo: true, nombre: true, estado: true } },
+          items: {
+            orderBy: { orden: 'asc' },
+            include: {
+              producto: {
+                select: {
+                  id: true,
+                  nombre: true,
+                  linea_producto_id: true,
+                  clave_prod_serv: true,
+                  clave_unidad: true,
+                  objeto_imp: true,
+                },
+              },
+            },
+          },
+          facturas: {
+            select: {
+              id: true,
+              folio: true,
+              monto_total: true,
+              monto_pagado: true,
+              estatus: true,
+              es_usa: true,
+              es_mx: true,
+              requiere_cfdi: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.cliente.findMany({
+        select: { id: true, nombre: true, empresa: true },
+        orderBy: { nombre: 'asc' },
+      }),
+      prisma.oportunidad.findMany({
+        select: { id: true, titulo: true, cliente_id: true, etapa: true, valor_estimado: true, moneda: true },
+        orderBy: { updatedAt: 'desc' },
+      }),
+      prisma.lineaProducto.findMany({
+        where: { activa: true },
+        include: {
+          productos: {
+            orderBy: { nombre: 'asc' },
+          },
+        },
+        orderBy: { nombre: 'asc' },
+      }),
+      prisma.proyecto.findMany({
+        select: { id: true, codigo: true, nombre: true, cliente_id: true },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
   } catch (e: any) {
-    console.error("Failed to fetch cotizaciones or clients", e);
+    console.error('Failed to fetch cotizaciones data:', e);
     errorMsg = e.message;
   }
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
-  };
-
-  const statusMap: Record<string, { label: string, color: string, icon: any }> = {
-    'BORRADOR': { label: 'Borrador', color: 'bg-slate-100 text-slate-600', icon: FileText },
-    'ENVIADA': { label: 'Enviada', color: 'bg-blue-100 text-blue-600', icon: Send },
-    'ACEPTADA': { label: 'Aceptada', color: 'bg-success/20 text-success', icon: CheckCircle },
-    'RECHAZADA': { label: 'Rechazada', color: 'bg-danger/20 text-danger', icon: XCircle }
-  };
-
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-        <div>
-          <h1 className="text-3xl font-bold text-primary tracking-tight">Cotizaciones</h1>
-          <p className="text-text-muted mt-1">Administra los presupuestos para tus clientes.</p>
-        </div>
-        <NuevaCotizacionBoton clientes={clientes} />
-      </div>
-
       {errorMsg && (
         <div className="p-4 bg-red-100 text-red-700 rounded-lg border border-red-200">
           <p className="font-bold">Error de Base de Datos:</p>
@@ -52,35 +91,16 @@ export default async function CotizacionesPage() {
         </div>
       )}
 
-      <div className="bg-surface rounded-2xl border border-slate-100 card-shadow overflow-hidden">
-        <div className="p-4 border-b border-slate-100 flex gap-4 bg-slate-50/50">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input 
-              type="text" 
-              placeholder="Buscar por folio o cliente..." 
-              className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-primary focus:border-primary outline-none transition-all"
-            />
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50 text-slate-500 text-sm border-b border-slate-100">
-                <th className="px-6 py-4 font-semibold">Folio</th>
-                <th className="px-6 py-4 font-semibold">Cliente</th>
-                <th className="px-6 py-4 font-semibold">Monto</th>
-                <th className="px-6 py-4 font-semibold">Estatus</th>
-                <th className="px-6 py-4 font-semibold">Fecha Creación</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
-              <CotizacionesList cotizaciones={cotizaciones} />
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <CotizacionesClient
+        cotizaciones={JSON.parse(JSON.stringify(cotizaciones))}
+        clientes={JSON.parse(JSON.stringify(clientes))}
+        oportunidades={JSON.parse(JSON.stringify(oportunidades))}
+        catalog={JSON.parse(JSON.stringify(catalog))}
+        proyectos={JSON.parse(JSON.stringify(proyectos))}
+        initialOpenNew={sp?.nueva === '1'}
+        initialOportunidadId={sp?.oportunidadId}
+        initialClienteId={sp?.clienteId}
+      />
     </div>
   );
 }

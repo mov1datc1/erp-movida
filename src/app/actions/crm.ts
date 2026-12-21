@@ -59,6 +59,11 @@ export async function createOportunidad(formData: FormData) {
     const titulo = formData.get('titulo') as string
     const valor_estimado = parseFloat(formData.get('valor_estimado') as string)
     const cliente_id = formData.get('cliente_id') as string
+    const monedaRaw = ((formData.get('moneda') as string) || 'MXN').toUpperCase()
+    const moneda = monedaRaw === 'USD' ? 'USD' : 'MXN'
+    const etapaRaw = (formData.get('etapa') as string) || 'PROSPECTO'
+    const validEtapas = ['PROSPECTO', 'CONTACTADO', 'NEGOCIACION', 'GANADO', 'PERDIDO']
+    const etapa = validEtapas.includes(etapaRaw) ? (etapaRaw as any) : 'PROSPECTO'
 
     if (!titulo || !cliente_id) {
       return { success: false, error: 'El título y el cliente son obligatorios' }
@@ -68,12 +73,14 @@ export async function createOportunidad(formData: FormData) {
       data: {
         titulo,
         valor_estimado: isNaN(valor_estimado) ? 0 : valor_estimado,
+        moneda,
         cliente_id,
-        etapa: 'PROSPECTO',
+        etapa,
       }
     })
 
     revalidatePath('/crm/oportunidades')
+    revalidatePath(`/crm/clientes/${cliente_id}`)
     return { success: true, data: oportunidad }
   } catch (error) {
     console.error("Error creating oportunidad:", error)
@@ -88,6 +95,7 @@ export async function updateOportunidadEtapa(id: string, etapa: any) {
       data: { etapa }
     })
     revalidatePath('/crm/oportunidades')
+    revalidatePath('/crm/cotizaciones')
     return { success: true, data: oportunidad }
   } catch (error) {
     console.error("Error updating oportunidad etapa:", error)
@@ -100,6 +108,10 @@ export async function updateOportunidad(id: string, formData: FormData) {
     const titulo = formData.get('titulo') as string
     const valor_estimado = parseFloat(formData.get('valor_estimado') as string)
     const cliente_id = formData.get('cliente_id') as string
+    const monedaRaw = ((formData.get('moneda') as string) || 'MXN').toUpperCase()
+    const moneda = monedaRaw === 'USD' ? 'USD' : 'MXN'
+    const etapaRaw = formData.get('etapa') as string | null
+    const validEtapas = ['PROSPECTO', 'CONTACTADO', 'NEGOCIACION', 'GANADO', 'PERDIDO']
 
     if (!titulo || !cliente_id) {
       return { success: false, error: 'El título y el cliente son obligatorios' }
@@ -110,11 +122,15 @@ export async function updateOportunidad(id: string, formData: FormData) {
       data: {
         titulo,
         valor_estimado: isNaN(valor_estimado) ? 0 : valor_estimado,
+        moneda,
         cliente_id,
+        ...(etapaRaw && validEtapas.includes(etapaRaw) ? { etapa: etapaRaw as any } : {}),
       }
     })
 
     revalidatePath('/crm/oportunidades')
+    revalidatePath('/crm/cotizaciones')
+    revalidatePath(`/crm/clientes/${cliente_id}`)
     return { success: true, data: oportunidad }
   } catch (error) {
     console.error("Error updating oportunidad:", error)
@@ -256,7 +272,22 @@ export async function getClienteCompleto(id: string) {
           }
         },
         oportunidades: {
-          orderBy: { createdAt: 'desc' }
+          orderBy: { createdAt: 'desc' },
+          include: {
+            proyecto: { select: { id: true, codigo: true, nombre: true } },
+            cotizaciones: { select: { id: true, folio: true, monto: true, moneda: true, estatus: true } },
+          },
+        },
+        cotizaciones: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            oportunidad: { select: { id: true, titulo: true, etapa: true } },
+            proyecto: { select: { id: true, codigo: true, nombre: true } },
+          },
+        },
+        proyectos: {
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, codigo: true, nombre: true, estado: true },
         },
         facturas: {
           orderBy: { fecha_emision: 'desc' }

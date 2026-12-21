@@ -94,9 +94,12 @@ model Oportunidad {
   id             String           @id @default(uuid())
   titulo         String
   valor_estimado Float            @default(0)
+  moneda         String           @default("MXN") // MXN | USD
   etapa          EtapaOportunidad @default(PROSPECTO)
   cliente_id     String
   cliente        Cliente          @relation(fields: [cliente_id], references: [id], onDelete: Cascade)
+  proyecto_id    String?
+  proyecto       Proyecto?        @relation(fields: [proyecto_id], references: [id], onDelete: SetNull)
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
@@ -282,6 +285,7 @@ model Proyecto {
   sprints      Sprint[]
   hitos        HitoProyecto[]
   cotizaciones Cotizacion[]
+  oportunidades Oportunidad[]
   tareas       Tarea[]
   facturas          Factura[]
   cuentas_por_pagar CuentaPorPagar[]
@@ -346,11 +350,20 @@ enum HitoStatus {
 }
 
 model Cotizacion {
-  id                String           @id @default(uuid())
-  folio             String           @unique @default(cuid())
-  monto             Float
-  estatus           CotizacionStatus @default(BORRADOR)
-  fecha_vencimiento DateTime?
+  id                   String           @id @default(uuid())
+  folio                String           @unique @default(cuid())
+  titulo               String?
+  moneda               String           @default("MXN") // MXN | USD
+  incluye_iva          Boolean          @default(true)
+  requiere_factura_sat Boolean          @default(true)
+  subtotal             Float            @default(0)
+  iva                  Float            @default(0)
+  monto                Float
+  estatus              CotizacionStatus @default(BORRADOR)
+  vigencia_dias        Int              @default(15)
+  fecha_vencimiento    DateTime?
+  notas                String?          @db.Text
+  esquema_pagos        Json?            // Array<{ numero, concepto, porcentaje, monto, subtotal, dias_credito, fecha_estimada, factura_id, factura_folio }>
 
   proyecto_id String?
   proyecto    Proyecto? @relation(fields: [proyecto_id], references: [id], onDelete: SetNull)
@@ -697,18 +710,26 @@ model ProductoServicio {
 }
 
 model CotizacionItem {
-  id              String   @id @default(uuid())
-  cotizacion_id   String
-  cotizacion      Cotizacion @relation(fields: [cotizacion_id], references: [id], onDelete: Cascade)
-  producto_id     String?
-  producto        ProductoServicio? @relation(fields: [producto_id], references: [id], onDelete: SetNull)
-  descripcion     String
-  cantidad        Int      @default(1)
-  precio_unitario Float
-  monto_total     Float
-  
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id                String            @id @default(uuid())
+  cotizacion_id     String
+  cotizacion        Cotizacion        @relation(fields: [cotizacion_id], references: [id], onDelete: Cascade)
+  producto_id       String?
+  producto          ProductoServicio? @relation(fields: [producto_id], references: [id], onDelete: SetNull)
+  linea_producto_id String?
+  descripcion       String
+  detalle           String?           @db.Text
+  cantidad          Float             @default(1)
+  precio_unitario   Float
+  monto_total       Float
+  orden             Int               @default(0)
+
+  // Claves fiscales SAT CFDI 4.0 heredadas del catálogo para facturación automática
+  clave_prod_serv   String?
+  clave_unidad      String?           @default("E48")
+  objeto_imp        String?           @default("02")
+
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
 }
 
 // -------------------------------------

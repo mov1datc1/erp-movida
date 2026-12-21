@@ -28,6 +28,25 @@ export default async function ProyectosPage() {
           estatus: true,
           fecha_limite: true
         }
+      },
+      cotizaciones: {
+        select: {
+          id: true,
+          folio: true,
+          monto: true,
+          moneda: true,
+          estatus: true
+        }
+      },
+      facturas: {
+        select: {
+          id: true,
+          folio: true,
+          monto_total: true,
+          monto_pagado: true,
+          estatus: true,
+          es_usa: true
+        }
       }
     },
     orderBy: {

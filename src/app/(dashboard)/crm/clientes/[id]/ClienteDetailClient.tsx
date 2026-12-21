@@ -420,21 +420,58 @@ export default function ClienteDetailClient({ cliente }: { cliente: any }) {
           {/* Oportunidades Card */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="bg-slate-50 px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-800">Negocios ({cliente.oportunidades?.length || 0})</h3>
-              <button className="text-primary hover:bg-primary/10 p-1 rounded transition-colors">
+              <h3 className="text-sm font-bold text-slate-800">Negocios / Oportunidades ({cliente.oportunidades?.length || 0})</h3>
+              <Link
+                href="/crm/oportunidades"
+                className="text-primary hover:bg-primary/10 p-1 rounded transition-colors"
+                title="Ir al Pipeline de Ventas"
+              >
                 <Plus className="w-4 h-4" />
-              </button>
+              </Link>
             </div>
             <div className="p-0">
               {cliente.oportunidades?.length > 0 ? (
                 <div className="divide-y divide-slate-100">
                   {cliente.oportunidades.map((op: any) => (
-                    <div key={op.id} className="p-4 hover:bg-slate-50 transition-colors">
-                      <p className="text-sm font-bold text-primary mb-1">{op.titulo}</p>
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="font-medium text-slate-600">${op.valor_estimado.toLocaleString()}</span>
-                        <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded-md font-semibold">{op.etapa}</span>
+                    <div key={op.id} className="p-4 hover:bg-slate-50 transition-colors space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-sm font-bold text-primary">{op.titulo}</p>
+                        <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded-md font-semibold text-[11px] shrink-0">
+                          {op.etapa}
+                        </span>
                       </div>
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-semibold text-emerald-700">
+                          ${Number(op.valor_estimado || 0).toLocaleString()} {op.moneda || 'MXN'}
+                        </span>
+                        <Link
+                          href={`/crm/cotizaciones?nueva=1&oportunidadId=${op.id}&clienteId=${cliente.id}`}
+                          className="text-[11px] font-bold text-primary hover:underline"
+                        >
+                          + Cotizar
+                        </Link>
+                      </div>
+                      {(op.cotizaciones?.length > 0 || op.proyecto) && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {op.cotizaciones?.map((c: any) => (
+                            <Link
+                              key={c.id}
+                              href={`/crm/cotizaciones/${c.id}`}
+                              className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-blue-50 text-[#1e3a8a] border border-blue-100 hover:bg-blue-100"
+                            >
+                              {c.folio} ({c.estatus})
+                            </Link>
+                          ))}
+                          {op.proyecto && (
+                            <Link
+                              href={`/proyectos/${op.proyecto.id}`}
+                              className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-100 hover:bg-indigo-100"
+                            >
+                              {op.proyecto.codigo || op.proyecto.nombre}
+                            </Link>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -445,6 +482,76 @@ export default function ClienteDetailClient({ cliente }: { cliente: any }) {
               )}
             </div>
           </div>
+
+          {/* Cotizaciones Card */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="bg-slate-50 px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-800">Cotizaciones ({cliente.cotizaciones?.length || 0})</h3>
+              <Link
+                href={`/crm/cotizaciones?nueva=1&clienteId=${cliente.id}`}
+                className="text-primary hover:bg-primary/10 p-1 rounded transition-colors"
+                title="Nueva Cotización para este cliente"
+              >
+                <Plus className="w-4 h-4" />
+              </Link>
+            </div>
+            <div className="p-0">
+              {cliente.cotizaciones?.length > 0 ? (
+                <div className="divide-y divide-slate-100">
+                  {cliente.cotizaciones.map((cot: any) => (
+                    <Link
+                      key={cot.id}
+                      href={`/crm/cotizaciones/${cot.id}`}
+                      className="block p-3.5 hover:bg-slate-50 transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-mono font-bold text-primary">{cot.folio}</span>
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold text-[10px]">
+                          {cot.estatus}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold text-slate-700 mt-0.5 truncate">
+                        {cot.titulo || 'Propuesta comercial'}
+                      </p>
+                      <p className="text-xs font-bold text-emerald-700 mt-1">
+                        ${Number(cot.monto || 0).toLocaleString()} {cot.moneda || 'MXN'}
+                      </p>
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400 text-center py-5 px-4">
+                  Aún no hay cotizaciones registradas para este cliente.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Proyectos Card */}
+          {cliente.proyectos?.length > 0 && (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="bg-slate-50 px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-800">Proyectos ({cliente.proyectos.length})</h3>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {cliente.proyectos.map((p: any) => (
+                  <Link
+                    key={p.id}
+                    href={`/proyectos/${p.id}`}
+                    className="block p-3.5 hover:bg-slate-50 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-mono font-bold text-indigo-700">{p.codigo || 'PROY'}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold text-[10px]">
+                        {p.estado}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-slate-800 mt-0.5">{p.nombre}</p>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
 
         </div>
       </div>

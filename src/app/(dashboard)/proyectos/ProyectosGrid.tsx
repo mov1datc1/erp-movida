@@ -16,6 +16,8 @@ import {
   Layers,
   Sparkles,
   Zap,
+  FileText,
+  Receipt,
 } from 'lucide-react';
 import { deleteProyecto, updateProyecto } from '@/app/actions/proyectos';
 
@@ -49,6 +51,8 @@ interface Proyecto {
   cliente: Cliente | null;
   sprints?: Sprint[];
   tareas: Tarea[];
+  cotizaciones?: Array<{ id: string; folio: string; monto: number; moneda?: string | null; estatus: string }>;
+  facturas?: Array<{ id: string; folio: string; monto_total: number; monto_pagado: number; estatus: string; es_usa?: boolean }>;
 }
 
 interface Props {
@@ -574,9 +578,35 @@ export default function ProyectosGrid({ proyectos, clientes }: Props) {
                       )}
                     </div>
 
-                    <div className="text-sm font-semibold text-slate-500 mb-auto mt-1 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-100 inline-block w-fit">
+                    <div className="text-sm font-semibold text-slate-500 mb-2 mt-1 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-100 inline-block w-fit">
                       {proyecto.cliente?.nombre || 'Interno'}
                     </div>
+
+                    {((proyecto.cotizaciones && proyecto.cotizaciones.length > 0) ||
+                      (proyecto.facturas && proyecto.facturas.length > 0)) && (
+                      <div className="flex flex-wrap items-center gap-1.5 mb-auto mt-1">
+                        {proyecto.cotizaciones?.slice(0, 1).map((cot) => (
+                          <span
+                            key={cot.id}
+                            className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-blue-50 text-[#1e3a8a] border border-blue-100"
+                          >
+                            <FileText className="w-2.5 h-2.5" />
+                            {cot.folio}
+                          </span>
+                        ))}
+                        {proyecto.facturas && proyecto.facturas.length > 0 && (() => {
+                          const totalCxc = proyecto.facturas.reduce((s, f) => s + (f.monto_total || 0), 0);
+                          const totalPagado = proyecto.facturas.reduce((s, f) => s + (f.monto_pagado || 0), 0);
+                          const pct = totalCxc > 0 ? Math.min(100, Math.round((totalPagado / totalCxc) * 100)) : 0;
+                          return (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-100">
+                              <Receipt className="w-2.5 h-2.5" />
+                              {proyecto.facturas.length} CXC · {pct}% cobrado
+                            </span>
+                          );
+                        })()}
+                      </div>
+                    )}
 
                     <div className="mt-6 pt-4 border-t border-slate-100 grid grid-cols-2 gap-4">
                       <div>

@@ -2,7 +2,7 @@ import React from "react";
 import { prisma } from "@/lib/prisma";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { ChevronLeft, FolderKanban } from "lucide-react";
+import { ChevronLeft, FolderKanban, FileText, Receipt } from "lucide-react";
 import ProyectoKanbanBoard from "./ProyectoKanbanBoard";
 
 export const dynamic = 'force-dynamic';
@@ -37,6 +37,14 @@ export default async function ProyectoPage({ params }: Props) {
           comentarios: { orderBy: { createdAt: 'desc' } }
         },
         orderBy: { orden: 'asc' }
+      },
+      cotizaciones: {
+        select: { id: true, folio: true, monto: true, moneda: true, estatus: true },
+        orderBy: { createdAt: 'desc' }
+      },
+      facturas: {
+        select: { id: true, folio: true, monto_total: true, monto_pagado: true, estatus: true, es_usa: true },
+        orderBy: { fecha_vencimiento: 'asc' }
       }
     }
   });
@@ -77,6 +85,35 @@ export default async function ProyectoPage({ params }: Props) {
             </h1>
           </div>
         </div>
+
+        {(proyecto.cotizaciones.length > 0 || proyecto.facturas.length > 0) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {proyecto.cotizaciones.map((cot) => (
+              <Link
+                key={cot.id}
+                href={`/crm/cotizaciones/${cot.id}`}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-[#1e3a8a] text-xs font-bold hover:bg-blue-100 transition-colors"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                {cot.folio}
+              </Link>
+            ))}
+            {proyecto.facturas.length > 0 && (() => {
+              const totalCxc = proyecto.facturas.reduce((s, f) => s + (f.monto_total || 0), 0);
+              const totalPag = proyecto.facturas.reduce((s, f) => s + (f.monto_pagado || 0), 0);
+              const pct = totalCxc > 0 ? Math.min(100, Math.round((totalPag / totalCxc) * 100)) : 0;
+              return (
+                <Link
+                  href="/crm/facturacion"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold hover:bg-emerald-100 transition-colors"
+                >
+                  <Receipt className="w-3.5 h-3.5" />
+                  {proyecto.facturas.length} CXC · {pct}% cobrado
+                </Link>
+              );
+            })()}
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-hidden">

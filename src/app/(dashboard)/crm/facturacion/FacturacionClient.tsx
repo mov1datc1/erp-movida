@@ -1126,6 +1126,32 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                             Nota: {f.notas}
                           </p>
                         )}
+                        {(f.cotizacion || f.proyecto) && (
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            {f.cotizacion && (
+                              <a
+                                href={`/crm/cotizaciones/${f.cotizacion.id}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 text-[#1e3a8a] border border-blue-200 text-[10px] font-mono font-bold hover:bg-blue-100"
+                                title="Ver cotización de origen"
+                              >
+                                <FileText className="w-2.5 h-2.5" />
+                                {f.cotizacion.folio}
+                              </a>
+                            )}
+                            {f.proyecto && (
+                              <a
+                                href={`/proyectos/${f.proyecto.id}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-mono font-bold hover:bg-indigo-100"
+                                title={`Proyecto: ${f.proyecto.nombre}`}
+                              >
+                                <FolderKanban className="w-2.5 h-2.5" />
+                                {f.proyecto.codigo || f.proyecto.nombre}
+                              </a>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-6 py-4 text-slate-600 font-medium">
                         {f.categoria || '-'}
