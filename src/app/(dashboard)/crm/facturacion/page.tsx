@@ -1,6 +1,7 @@
 import React from "react";
 import { prisma } from "@/lib/prisma";
 import { FacturacionClient } from "./FacturacionClient";
+import { getFacturapiStatus, type FacturapiMode } from "@/lib/facturapi";
 
 export const dynamic = 'force-dynamic';
 
@@ -10,7 +11,10 @@ export default async function FacturacionPage() {
   let catalog: any[] = [];
   let favoritos: any[] = [];
   let proyectos: any[] = [];
+  let facturapiMode: FacturapiMode | null = null;
   try {
+    const fStatus = await getFacturapiStatus();
+    facturapiMode = fStatus.activa ? fStatus.mode : null;
     facturas = await prisma.factura.findMany({
       include: {
         cliente: true,
@@ -62,7 +66,7 @@ export default async function FacturacionPage() {
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <FacturacionClient facturas={facturas} clientes={clientes} catalog={catalog} favoritos={favoritos} proyectos={proyectos} />
+      <FacturacionClient facturas={facturas} clientes={clientes} catalog={catalog} favoritos={favoritos} proyectos={proyectos} facturapiMode={facturapiMode} />
     </div>
   );
 }

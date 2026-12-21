@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt } from "lucide-react";
-import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, timbrarComplementoPagoREP, reenviarComplementoPagoREP, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, type TimbradoItemOverride } from './actions';
+import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt, FlaskConical, RotateCcw } from "lucide-react";
+import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, timbrarComplementoPagoREP, reenviarComplementoPagoREP, revertirPruebaSandboxCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, type TimbradoItemOverride } from './actions';
 import { registrarPagoParcialCxC } from '@/app/actions/pagos';
 import QRCode from 'react-qr-code';
 import { SatClaveSelector } from '@/components/fiscal/SatClaveSelector';
@@ -178,7 +178,7 @@ function numeroALetras(num: number, currency: string = 'USD'): string {
   if (data.enteros === 0) return `CERO ${data.centavos.toString().padStart(2, '0')}/100 ${currency}`;
   return `${Millones(data.enteros).trim()} ${data.centavos.toString().padStart(2, '0')}/100 ${currency}`;
 }
-export function FacturacionClient({ facturas, clientes, catalog = [], favoritos = [], proyectos = [] }: { facturas: any[], clientes: any[], catalog?: any[], favoritos?: any[], proyectos?: any[] }) {
+export function FacturacionClient({ facturas, clientes, catalog = [], favoritos = [], proyectos = [], facturapiMode = null }: { facturas: any[], clientes: any[], catalog?: any[], favoritos?: any[], proyectos?: any[], facturapiMode?: 'test' | 'live' | null }) {
   const [activeTab, setActiveTab] = useState<'por_cobrar' | 'historial' | 'facturacion' | 'usa' | 'mx'>('por_cobrar');
   const [searchTerm, setSearchTerm] = useState('');
   const [dateFilter, setDateFilter] = useState('all');
@@ -1362,10 +1362,10 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                   </button>
                 )}
 
-                {editingId && printData?.requiere_cfdi && printData?.estatus_cfdi === 'FACTURADO' && (
-                  <div className="flex gap-2">
+                {editingId && activeFactura?.requiere_cfdi && activeFactura?.estatus_cfdi === 'FACTURADO' && (
+                  <div className="flex gap-2 flex-wrap">
                     <a 
-                      href={printData.url_pdf}
+                      href={activeFactura.url_pdf}
                       target="_blank"
                       rel="noreferrer"
                       className="flex items-center gap-2 px-3 py-1.5 text-sm font-semibold text-rose-700 bg-rose-100 hover:bg-rose-200 rounded-lg transition-colors"
@@ -1373,13 +1373,36 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                       <Download className="w-4 h-4" /> PDF
                     </a>
                     <a 
-                      href={printData.url_xml}
+                      href={activeFactura.url_xml}
                       target="_blank"
                       rel="noreferrer"
                       className="flex items-center gap-2 px-3 py-1.5 text-sm font-semibold text-slate-700 bg-slate-200 hover:bg-slate-300 rounded-lg transition-colors"
                     >
                       <Download className="w-4 h-4" /> XML
                     </a>
+                    {facturapiMode === 'test' && (
+                      <button
+                        type="button"
+                        disabled={isLoading}
+                        onClick={async () => {
+                          if (!confirm('¿Revertir esta factura de prueba Sandbox a Borrador para volver a timbrar o dejarla limpia para Producción?')) return;
+                          setIsLoading(true);
+                          const res = await revertirPruebaSandboxCFDI(editingId);
+                          setIsLoading(false);
+                          if (res.success) {
+                            showNotification('Prueba Sandbox revertida a Borrador CFDI.', 'success');
+                            setIsModalOpen(false);
+                            setEditingId(null);
+                          } else {
+                            showNotification(res.error || 'No se pudo revertir', 'error');
+                          }
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg transition-colors cursor-pointer"
+                        title="Solo disponible en modo Sandbox (Pruebas)"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> Revertir Sandbox
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -2654,9 +2677,19 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
               {/* Header Movida CFDI 4.0 */}
               <div className="px-6 py-4 bg-gradient-to-r from-[#00015c] to-[#0070c0] text-white flex items-start justify-between gap-4 shrink-0">
                 <div>
-                  <h2 className="text-lg font-extrabold flex items-center gap-2">
+                  <h2 className="text-lg font-extrabold flex items-center gap-2 flex-wrap">
                     <ShieldCheck className="w-5 h-5 text-[#58b7ff]" />
                     Opciones de Timbrado SAT (CFDI 4.0)
+                    {facturapiMode === 'test' && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-amber-950 text-[11px] font-black">
+                        <FlaskConical className="w-3.5 h-3.5" /> MODO SANDBOX (PRUEBAS)
+                      </span>
+                    )}
+                    {facturapiMode === 'live' && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-400 text-emerald-950 text-[11px] font-black">
+                        PRODUCCIÓN SAT
+                      </span>
+                    )}
                   </h2>
                   <p className="text-xs text-blue-100 mt-0.5">
                     Folio interno <strong>{printData.folio}</strong> · Emisor: <strong>DESTILOMX (DES170116QX1)</strong> · Moneda: <strong>{monedaCFDI}</strong>
@@ -3225,9 +3258,14 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
             >
               <div className="px-6 py-4 bg-gradient-to-r from-[#00015c] to-[#0070c0] text-white flex items-start justify-between gap-4 shrink-0">
                 <div>
-                  <h2 className="text-lg font-extrabold flex items-center gap-2">
+                  <h2 className="text-lg font-extrabold flex items-center gap-2 flex-wrap">
                     <Receipt className="w-5 h-5 text-[#58b7ff]" />
                     Timbrar Complemento de Pago (REP 2.0)
+                    {facturapiMode === 'test' && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-amber-950 text-[11px] font-black">
+                        <FlaskConical className="w-3.5 h-3.5" /> SANDBOX
+                      </span>
+                    )}
                   </h2>
                   <p className="text-xs text-blue-100 mt-0.5">
                     Factura PPD <strong>{repTargetFactura.folio_fiscal || repTargetFactura.folio}</strong> ·{' '}

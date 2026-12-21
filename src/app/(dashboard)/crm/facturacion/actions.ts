@@ -1069,3 +1069,83 @@ export async function reenviarComplementoPagoREP(pagoId: string, emailOverride?:
     return { success: false, error: error?.message || 'No se pudo reenviar el Complemento de Pago' };
   }
 }
+
+/**
+ * Revierte una factura timbrada en MODO SANDBOX (livemode === false) de vuelta a EN_BORRADOR.
+ * Bloqueado estrictamente para facturas reales timbradas en Producción ante el SAT.
+ */
+export async function revertirPruebaSandboxCFDI(facturaId: string) {
+  try {
+    const { getFacturapiClient, getFacturapiStatus } = await import('@/lib/facturapi');
+    const status = await getFacturapiStatus();
+    if (!status.activa || status.mode !== 'test') {
+      return {
+        success: false,
+        error: 'Esta acción solo está permitida cuando Facturapi está en modo Sandbox (Pruebas).',
+      };
+    }
+
+    const factura = await prisma.factura.findUnique({
+      where: { id: facturaId },
+      include: { items: true },
+    });
+    if (!factura) {
+      return { success: false, error: 'Factura no encontrada.' };
+    }
+
+    if (factura.facturapi_id) {
+      try {
+        const facturapi = await getFacturapiClient();
+        const remote = await facturapi.invoices.retrieve(factura.facturapi_id);
+        if (remote?.livemode === true) {
+          return {
+            success: false,
+            error: 'BLOQUEADO: Esta factura fue timbrada en PRODUCCIÓN ante el SAT y no puede revertirse como prueba.',
+          };
+        }
+      } catch {
+        // Si la factura pertenece solo a Sandbox y no existe en otra cuenta, seguimos en modo test
+      }
+    }
+
+    // Restaurar monto base a suma de conceptos si la prueba sumó IVA al monto_total
+    const baseItemsTotal =
+      factura.items && factura.items.length > 0
+        ? Number(factura.items.reduce((s, it) => s + (it.monto_total || 0), 0).toFixed(2))
+        : factura.monto_total;
+
+    await prisma.$transaction([
+      prisma.pagoParcial.updateMany({
+        where: { factura_id: facturaId },
+        data: {
+          complemento_id: null,
+          uuid_complemento: null,
+          folio_complemento: null,
+          fecha_timbrado_complemento: null,
+          url_pdf_complemento: null,
+          url_xml_complemento: null,
+        },
+      }),
+      prisma.factura.update({
+        where: { id: facturaId },
+        data: {
+          estatus_cfdi: 'EN_BORRADOR',
+          monto_total: baseItemsTotal > 0 ? baseItemsTotal : factura.monto_total,
+          folio_fiscal: null,
+          uuid_sat: null,
+          facturapi_id: null,
+          url_pdf: null,
+          url_xml: null,
+          fecha_facturado: null,
+        },
+      }),
+    ]);
+
+    revalidatePath('/crm/facturacion');
+    revalidatePath('/contable');
+    return { success: true };
+  } catch (error: any) {
+    console.error('Error revirtiendo prueba Sandbox:', error);
+    return { success: false, error: error?.message || 'No se pudo revertir la prueba Sandbox' };
+  }
+}

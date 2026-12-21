@@ -621,9 +621,27 @@ export async function saveIntegracion(proveedor: string, config: any, activa: bo
       }
     });
     revalidatePath('/configuracion');
+    if (proveedor === 'FACTURAPI') {
+      revalidatePath('/crm/facturacion');
+      revalidatePath('/lineas-productos');
+    }
     return { success: true, data: intg };
   } catch (error: any) {
     return { success: false, error: error.message };
+  }
+}
+
+export async function testFacturapiConnectionAction(apiKey: string) {
+  try {
+    await requireConfigurationAdmin();
+    const { testFacturapiKey } = await import('@/lib/facturapi');
+    const res = await testFacturapiKey(apiKey);
+    return { success: true, ...res };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: error?.message || 'No se pudo autenticar con Facturapi. Verifica que la Secret Key (sk_test_ o sk_live_) sea correcta.',
+    };
   }
 }
 
