@@ -61,13 +61,16 @@ model Cliente {
   notas     String?       // Metadata adicional: campaña, ad set, etc.
   estatus   ClienteStatus @default(LEAD)
   
-  // Datos Fiscales / Dirección
-  razon_social String?
+  // Datos Fiscales / Dirección / Constancia de Situación Fiscal (CSF)
+  razon_social   String?
   regimen_fiscal String?
-  codigo_postal String?
-  direccion    String?
-  colonia      String?
-  ciudad       String?
+  codigo_postal  String?
+  direccion      String?
+  colonia        String?
+  ciudad         String?
+  url_csf        String?   // PDF/imagen de la Constancia de Situación Fiscal archivada
+  fecha_csf      DateTime? // Fecha de última carga/verificación de la CSF
+  estatus_sat    String?   // ACTIVO, SUSPENDIDO, etc. según CSF
   
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt
@@ -551,11 +554,19 @@ model PagoParcial {
   
   movimiento_id      String? // Reference to the MovimientoFinanciero created
   
-  // Complemento de Pago CFDI (REP)
-  requiere_complemento Boolean @default(false)
-  complemento_id       String? // Facturapi Receipt ID
-  url_pdf_complemento  String?
-  url_xml_complemento  String?
+  // Complemento de Pago CFDI 4.0 (REP 2.0 - Tipo P)
+  requiere_complemento       Boolean   @default(false)
+  hora_pago                  String?   // HH:mm exacta del pago para FechaPago REP
+  forma_pago_sat             String?   // Clave SAT c_FormaPago (03, 31, 04, 28, 01, 02)
+  num_parcialidad            Int?      // 1, 2, 3...
+  saldo_anterior             Float?    // ImpSaldoAnt antes del abono
+  saldo_insoluto             Float?    // ImpSaldoInsoluto restante tras el abono
+  complemento_id             String?   // Facturapi Invoice Type P ID
+  uuid_complemento           String?   // UUID SAT oficial del REP 2.0
+  folio_complemento          String?   // Folio del REP en Facturapi
+  fecha_timbrado_complemento DateTime?
+  url_pdf_complemento        String?
+  url_xml_complemento        String?
 
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt

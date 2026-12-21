@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info } from "lucide-react";
-import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, type TimbradoItemOverride } from './actions';
+import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt } from "lucide-react";
+import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, timbrarComplementoPagoREP, reenviarComplementoPagoREP, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, type TimbradoItemOverride } from './actions';
 import { registrarPagoParcialCxC } from '@/app/actions/pagos';
 import QRCode from 'react-qr-code';
 import { SatClaveSelector } from '@/components/fiscal/SatClaveSelector';
+import { CsfUploaderCard, type CsfResultPayload } from '@/components/fiscal/CsfUploaderCard';
 import {
   SAT_CLAVES_UNIDAD,
   SAT_EXPORTACION,
@@ -16,6 +17,7 @@ import {
   getCompatibleUsosForRegimen,
   hasCorporateSuffixWarning,
   isUsoCompatibleWithRegimen,
+  mapFormaPagoTextToSat,
   normalizeLegalNameForSAT,
   suggestSatKeyForDescription,
   validateCfdi40Payload,
@@ -314,18 +316,92 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
   
   // For printing
   const [printData, setPrintData] = useState<any>(null);
+  const activeFactura = useMemo(
+    () => (editingId ? facturas.find((f) => f.id === editingId) || printData : printData),
+    [facturas, editingId, printData]
+  );
 
-  // For partial payments (with smart PayPal / gateway commission support)
+  const getCurrentMxTime = () =>
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/Mexico_City',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date());
+
+  // For partial payments (with smart PayPal / gateway commission + SAT REP 2.0 timestamp support)
   const [isPagoModalOpen, setIsPagoModalOpen] = useState(false);
   const [pagoFormData, setPagoFormData] = useState({
     monto: '',
     monto_mxn: '',
     fecha: new Date().toISOString().split('T')[0],
+    hora_pago: '12:00',
     metodo_pago: 'Transferencia',
+    forma_pago_sat: '03',
     referencia: '',
     liquidarConComision: false,
     comision: '0',
   });
+
+  // For Complemento de Pago (REP 2.0 / CFDI Tipo P)
+  const [repTargetPago, setRepTargetPago] = useState<any>(null);
+  const [repTargetFactura, setRepTargetFactura] = useState<any>(null);
+  const [repShowBankFields, setRepShowBankFields] = useState(false);
+  const [repResendingId, setRepResendingId] = useState<string | null>(null);
+  const [repFormData, setRepFormData] = useState({
+    fecha_pago: new Date().toISOString().split('T')[0],
+    hora_pago: '12:00',
+    forma_pago_sat: '03',
+    monto_pagado: '',
+    num_parcialidad: '1',
+    saldo_anterior: '',
+    num_operacion: '',
+    tipo_cambio: '20.00',
+    objeto_imp_dr: '02',
+    rfc_emisor_cta_ord: '',
+    cta_ordenante: '',
+    cta_beneficiario: '',
+    enviar_al_cliente: true,
+    email_cliente: '',
+  });
+
+  const openRepModal = (factura: any, pago: any, indexInList: number) => {
+    const fechaIso = pago.fecha ? new Date(pago.fecha).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const pagosPrevios = (factura.pagos_parciales || []).slice(0, indexInList);
+    const sumPrev = pagosPrevios.reduce((acc: number, p: any) => acc + (Number(p.monto) || 0), 0);
+    const saldoAntCalc =
+      pago.saldo_anterior != null && pago.saldo_anterior > 0
+        ? Number(pago.saldo_anterior)
+        : Math.max(0, Number((factura.monto_total - sumPrev).toFixed(2)));
+    const parcialidadCalc = pago.num_parcialidad || indexInList + 1;
+    const formaSat =
+      pago.forma_pago_sat && pago.forma_pago_sat !== '99'
+        ? pago.forma_pago_sat
+        : mapFormaPagoTextToSat(pago.fuente_pago || pago.metodo_pago);
+
+    setRepTargetFactura(factura);
+    setRepTargetPago(pago);
+    setRepShowBankFields(false);
+    setRepFormData({
+      fecha_pago: fechaIso,
+      hora_pago: pago.hora_pago || getCurrentMxTime(),
+      forma_pago_sat: formaSat,
+      monto_pagado: Number(pago.monto || 0).toFixed(2),
+      num_parcialidad: String(parcialidadCalc),
+      saldo_anterior: saldoAntCalc.toFixed(2),
+      num_operacion: pago.referencia || '',
+      tipo_cambio:
+        factura.es_usa && factura.monto_mxn_estimado && factura.monto_total > 0
+          ? (factura.monto_mxn_estimado / factura.monto_total).toFixed(4)
+          : '20.00',
+      objeto_imp_dr: '02',
+      rfc_emisor_cta_ord: '',
+      cta_ordenante: '',
+      cta_beneficiario: '',
+      enviar_al_cliente: Boolean(factura.cliente?.email),
+      email_cliente: factura.cliente?.email || '',
+    });
+  };
 
   // For Recurring Invoices Modal
   const [recurrenciaFactura, setRecurrenciaFactura] = useState<any>(null);
@@ -1009,6 +1085,28 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                             {f.recurrencia_total_ciclos ? ` (${f.recurrencia_ciclos_generados || 0}/${f.recurrencia_total_ciclos})` : ' · ∞'}
                           </span>
                         )}
+                        {f.metodo_pago === 'PPD' && f.uuid_sat && (() => {
+                          const pagos = Array.isArray(f.pagos_parciales) ? f.pagos_parciales : [];
+                          const pendingReps = pagos.filter((p: any) => !p.uuid_complemento).length;
+                          const stampedReps = pagos.filter((p: any) => Boolean(p.uuid_complemento)).length;
+                          if (pendingReps > 0) {
+                            return (
+                              <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-sans font-bold">
+                                <Receipt className="w-2.5 h-2.5" />
+                                {pendingReps} REP pendiente{pendingReps > 1 ? 's' : ''}
+                              </span>
+                            );
+                          }
+                          if (stampedReps > 0) {
+                            return (
+                              <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-sans font-bold">
+                                <CheckCircle2 className="w-2.5 h-2.5" />
+                                {stampedReps} REP{stampedReps > 1 ? 's' : ''} timbrado{stampedReps > 1 ? 's' : ''}
+                              </span>
+                            );
+                          }
+                          return null;
+                        })()}
                       </td>
                       <td className="px-6 py-4">
                         <p className={`font-bold ${isVencida ? 'text-red-900' : 'text-text-main'}`}>{f.cliente.nombre}</p>
@@ -1213,15 +1311,18 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                 {editingId ? 'Detalles de Factura' : activeTab === 'usa' ? 'Crear Factura USA (USD)' : 'Crear Prefactura Manual'}
               </h2>
               <div className="flex items-center gap-2">
-                {editingId && (printData?.estatus === 'PENDIENTE' || printData?.estatus === 'VENCIDA' || printData?.estatus === 'PAGADA_PARCIALMENTE') && (
+                {editingId && (activeFactura?.estatus === 'PENDIENTE' || activeFactura?.estatus === 'VENCIDA' || activeFactura?.estatus === 'PAGADA_PARCIALMENTE') && (
                   <button 
                     type="button"
                     onClick={() => {
+                      const metodoDef = activeFactura.es_mx ? 'PayPal' : 'Transferencia';
                       setPagoFormData({
-                        monto: (printData.monto_total - (printData.monto_pagado || 0)).toString(),
-                        monto_mxn: printData.es_usa && printData.monto_mxn_estimado ? printData.monto_mxn_estimado.toString() : '',
+                        monto: Math.max(0, Number((activeFactura.monto_total - (activeFactura.monto_pagado || 0)).toFixed(2))).toString(),
+                        monto_mxn: activeFactura.es_usa && activeFactura.monto_mxn_estimado ? activeFactura.monto_mxn_estimado.toString() : '',
                         fecha: new Date().toISOString().split('T')[0],
-                        metodo_pago: printData.es_mx ? 'PayPal' : 'Transferencia',
+                        hora_pago: getCurrentMxTime(),
+                        metodo_pago: metodoDef,
+                        forma_pago_sat: mapFormaPagoTextToSat(metodoDef),
                         referencia: '',
                         liquidarConComision: false,
                         comision: '0',
@@ -1647,7 +1748,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                             >
                               {SAT_CLAVES_UNIDAD.map((u) => (
                                 <option key={u.clave} value={u.clave}>
-                                  {u.clave}
+                                  {u.clave} · {u.abrev}
                                 </option>
                               ))}
                             </select>
@@ -1924,6 +2025,159 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
             </form>
               );
             })()}
+
+            {/* Historial de Pagos y Complementos de Pago (REP 2.0) */}
+            {editingId && activeFactura && ((Array.isArray(activeFactura.pagos_parciales) && activeFactura.pagos_parciales.length > 0) || (activeFactura.metodo_pago === 'PPD' && activeFactura.uuid_sat)) && (
+              <div className="mt-6 pt-5 border-t border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-[#00015c] flex items-center gap-1.5">
+                      <Receipt className="w-4 h-4 text-[#0070c0]" />
+                      Historial de Abonos y Complementos de Pago (REP 2.0)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Pagado: <strong className="text-emerald-700">{formatCurrency(activeFactura.monto_pagado || 0)}</strong> de{' '}
+                      <strong className="text-slate-800">{formatCurrency(activeFactura.monto_total)}</strong>
+                      {activeFactura.metodo_pago === 'PPD' && activeFactura.uuid_sat && (
+                        <span className="ml-2 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">
+                          Factura PPD · Requiere REP por cada abono
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {(!activeFactura.pagos_parciales || activeFactura.pagos_parciales.length === 0) ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-3.5 text-xs text-slate-600 flex items-center justify-between gap-3">
+                    <span>Esta factura PPD todavía no tiene abonos registrados. Registra un pago (total o parcial) para poder timbrar su Complemento de Pago (REP 2.0).</span>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {activeFactura.pagos_parciales.map((pago: any, pIdx: number) => {
+                      const canStampRep = activeFactura.metodo_pago === 'PPD' && Boolean(activeFactura.uuid_sat) && !pago.uuid_complemento;
+                      const hasStampedRep = Boolean(pago.uuid_complemento);
+                      const fechaTxt = new Date(pago.fecha).toLocaleDateString('es-MX', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      });
+                      return (
+                        <div
+                          key={pago.id}
+                          className={`rounded-xl border p-3.5 space-y-2 ${
+                            hasStampedRep
+                              ? 'bg-emerald-50/40 border-emerald-200'
+                              : canStampRep
+                                ? 'bg-amber-50/50 border-amber-200'
+                                : 'bg-slate-50/60 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2 py-0.5 rounded-md bg-[#00015c]/8 text-[#00015c] font-mono text-[11px] font-bold">
+                                Parcialidad #{pago.num_parcialidad || pIdx + 1}
+                              </span>
+                              <span className="text-sm font-extrabold text-slate-900">
+                                {formatCurrency(pago.monto)}
+                              </span>
+                              <span className="text-xs text-slate-500">
+                                · {fechaTxt} {pago.hora_pago ? `${pago.hora_pago} hrs` : ''}
+                              </span>
+                              <span className="text-[11px] px-2 py-0.5 rounded-md bg-white border border-slate-200 font-semibold text-slate-700">
+                                {pago.fuente_pago || pago.metodo_pago || 'Transferencia'}
+                                {pago.forma_pago_sat ? ` (SAT ${pago.forma_pago_sat})` : ''}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {canStampRep && (
+                                <button
+                                  type="button"
+                                  onClick={() => openRepModal(activeFactura, pago, pIdx)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#00015c] hover:bg-[#0070c0] text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                  Timbrar Complemento (REP)
+                                </button>
+                              )}
+
+                              {hasStampedRep && (
+                                <>
+                                  {pago.url_pdf_complemento && (
+                                    <a
+                                      href={pago.url_pdf_complemento}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 text-xs font-bold transition-colors"
+                                    >
+                                      <Download className="w-3.5 h-3.5" /> PDF REP
+                                    </a>
+                                  )}
+                                  {pago.url_xml_complemento && (
+                                    <a
+                                      href={pago.url_xml_complemento}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold transition-colors"
+                                    >
+                                      <Download className="w-3.5 h-3.5" /> XML REP
+                                    </a>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={repResendingId === pago.id}
+                                    onClick={async () => {
+                                      setRepResendingId(pago.id);
+                                      const res = await reenviarComplementoPagoREP(pago.id);
+                                      setRepResendingId(null);
+                                      if (res.success) {
+                                        showNotification(`REP reenviado por correo a ${res.email}`, 'success');
+                                      } else {
+                                        showNotification(res.error || 'No se pudo reenviar el REP', 'error');
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#0070c0] text-slate-700 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                                  >
+                                    {repResendingId === pago.id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Send className="w-3.5 h-3.5 text-[#0070c0]" />
+                                    )}
+                                    Reenviar
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                            {pago.saldo_anterior != null && (
+                              <span>
+                                Saldo Ant.: <strong className="font-mono">{formatCurrency(pago.saldo_anterior)}</strong>
+                              </span>
+                            )}
+                            {pago.saldo_insoluto != null && (
+                              <span>
+                                Saldo Insoluto: <strong className="font-mono text-slate-900">{formatCurrency(pago.saldo_insoluto)}</strong>
+                              </span>
+                            )}
+                            {pago.referencia && (
+                              <span>Ref.: <strong className="font-mono">{pago.referencia}</strong></span>
+                            )}
+                            {hasStampedRep && (
+                              <span className="text-emerald-800 font-semibold flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                UUID REP: <span className="font-mono">{pago.uuid_complemento}</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -1948,9 +2202,11 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
               const res = await registrarPagoParcialCxC(editingId!, {
                 monto: parseFloat(pagoFormData.monto),
                 monto_mxn: printData.es_usa && pagoFormData.monto_mxn ? parseFloat(pagoFormData.monto_mxn) : undefined,
-                fecha: new Date(`${pagoFormData.fecha}T12:00:00`),
+                fecha: new Date(`${pagoFormData.fecha}T${pagoFormData.hora_pago || '12:00'}:00-06:00`),
+                hora_pago: pagoFormData.hora_pago || '12:00',
                 metodo_pago: pagoFormData.metodo_pago,
                 fuente_pago: pagoFormData.metodo_pago,
+                forma_pago_sat: pagoFormData.forma_pago_sat,
                 comision: pagoFormData.liquidarConComision ? parseFloat(pagoFormData.comision) || 0 : 0,
                 liquidarConComision: pagoFormData.liquidarConComision,
                 referencia: pagoFormData.referencia
@@ -1959,14 +2215,24 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
               setIsLoading(false);
               if (res.success) {
                 setIsPagoModalOpen(false);
-                setIsModalOpen(false);
-                setEditingId(null);
-                showNotification(
-                  pagoFormData.liquidarConComision
-                    ? 'Factura liquidada al 100% y comisión de pasarela registrada en Contable.'
-                    : 'Pago registrado con éxito. Ingreso creado en módulo contable.',
-                  'success'
-                );
+                if (res.requiereComplemento && res.pago && activeFactura) {
+                  // Abrir directamente el modal REP 2.0 prellenado para este abono de factura PPD
+                  const nextIdx = (activeFactura.pagos_parciales?.length || 0);
+                  openRepModal(activeFactura, res.pago, nextIdx);
+                  showNotification(
+                    'Abono registrado en ERP. Completa y timbra ahora el Complemento de Pago (REP 2.0).',
+                    'success'
+                  );
+                } else {
+                  setIsModalOpen(false);
+                  setEditingId(null);
+                  showNotification(
+                    pagoFormData.liquidarConComision
+                      ? 'Factura liquidada al 100% y comisión de pasarela registrada en Contable.'
+                      : 'Pago registrado con éxito. Ingreso creado en módulo contable.',
+                    'success'
+                  );
+                }
               } else {
                 showNotification(res.error || 'Error al registrar pago', 'error');
               }
@@ -2025,28 +2291,62 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     required
                     value={pagoFormData.fecha}
                     onChange={e => setPagoFormData({...pagoFormData, fecha: e.target.value})}
-                    className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all text-sm font-medium"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all text-sm font-medium"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Hora exacta (SAT)</label>
+                  <input 
+                    type="time"
+                    value={pagoFormData.hora_pago}
+                    onChange={e => setPagoFormData({...pagoFormData, hora_pago: e.target.value})}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all text-sm font-mono font-medium"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Fuente / Método de Pago *</label>
-                <select 
-                  required
-                  value={pagoFormData.metodo_pago}
-                  onChange={e => setPagoFormData({...pagoFormData, metodo_pago: e.target.value})}
-                  className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all font-medium bg-white"
-                >
-                  <option value="PayPal">PayPal</option>
-                  <option value="Transferencia">Transferencia SPEI / Banco</option>
-                  <option value="Stripe">Stripe</option>
-                  <option value="Mercado Pago">Mercado Pago</option>
-                  <option value="Zelle">Zelle</option>
-                  <option value="Tarjeta">Tarjeta</option>
-                  <option value="Efectivo">Efectivo</option>
-                  <option value="Otro">Otro</option>
-                </select>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Fuente / Pasarela *</label>
+                  <select 
+                    required
+                    value={pagoFormData.metodo_pago}
+                    onChange={e => {
+                      const nextMetodo = e.target.value;
+                      setPagoFormData({
+                        ...pagoFormData,
+                        metodo_pago: nextMetodo,
+                        forma_pago_sat: mapFormaPagoTextToSat(nextMetodo),
+                      });
+                    }}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all text-sm font-medium bg-white"
+                  >
+                    <option value="PayPal">PayPal</option>
+                    <option value="Transferencia">Transferencia SPEI / Banco</option>
+                    <option value="Stripe">Stripe</option>
+                    <option value="Mercado Pago">Mercado Pago</option>
+                    <option value="Zelle">Zelle</option>
+                    <option value="Tarjeta">Tarjeta</option>
+                    <option value="Efectivo">Efectivo</option>
+                    <option value="Otro">Otro</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Forma de Pago SAT</label>
+                  <select
+                    value={pagoFormData.forma_pago_sat}
+                    onChange={e => setPagoFormData({ ...pagoFormData, forma_pago_sat: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all text-xs font-medium bg-white"
+                  >
+                    {SAT_FORMAS_PAGO.filter((fp) => fp.clave !== '99').map((fp) => (
+                      <option key={fp.clave} value={fp.clave}>
+                        {fp.clave} - {fp.descripcion}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               {/* Comisión / Retención de Pasarela (ej. PayPal) */}
@@ -2420,6 +2720,40 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     <span className="text-[11px] text-slate-500">Se guardan automáticamente en el perfil del cliente</span>
                   </div>
 
+                  {/* Atajo de carga de CSF en PDF/Imagen (guarda permanentemente en el Cliente) */}
+                  <CsfUploaderCard
+                    mode="compact"
+                    clienteId={printData.cliente_id}
+                    saveToClient={true}
+                    existingUrlCsf={printData.cliente?.url_csf}
+                    existingEstatusSat={printData.cliente?.estatus_sat}
+                    existingRegimenFiscal={timbradoFormData.regimen_fiscal}
+                    onExtracted={(csf: CsfResultPayload) => {
+                      const nextReg = csf.regimen_fiscal || timbradoFormData.regimen_fiscal;
+                      const compat = getCompatibleUsosForRegimen(nextReg);
+                      const nextUso = isUsoCompatibleWithRegimen(timbradoFormData.uso_cfdi, nextReg)
+                        ? timbradoFormData.uso_cfdi
+                        : compat[0]?.clave || 'S01';
+                      setTimbradoFormData((prev) => ({
+                        ...prev,
+                        receptor_rfc: csf.rfc,
+                        receptor_razon_social: csf.razon_social,
+                        receptor_cp: csf.codigo_postal || prev.receptor_cp,
+                        receptor_email: prev.receptor_email || csf.correo_constancia || '',
+                        regimen_fiscal: nextReg,
+                        uso_cfdi: nextUso,
+                      }));
+                      showNotification(`CSF de ${csf.rfc} cargada y guardada permanentemente en el cliente.`, 'success');
+                    }}
+                    onRegimenPick={(nextReg) => {
+                      const compat = getCompatibleUsosForRegimen(nextReg);
+                      const nextUso = isUsoCompatibleWithRegimen(timbradoFormData.uso_cfdi, nextReg)
+                        ? timbradoFormData.uso_cfdi
+                        : compat[0]?.clave || 'S01';
+                      setTimbradoFormData((prev) => ({ ...prev, regimen_fiscal: nextReg, uso_cfdi: nextUso }));
+                    }}
+                  />
+
                   <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                     <div className="md:col-span-3">
                       <label className="block text-xs font-semibold text-slate-700 mb-1">RFC Receptor *</label>
@@ -2744,7 +3078,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                               >
                                 {SAT_CLAVES_UNIDAD.map((u) => (
                                   <option key={u.clave} value={u.clave}>
-                                    {u.clave} — {u.nombre}
+                                    {u.clave} · {u.abrev} ({u.nombre})
                                   </option>
                                 ))}
                               </select>
@@ -2860,6 +3194,326 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     ) : (
                       <>
                         <ShieldCheck className="w-4 h-4" /> Confirmar y Timbrar CFDI 4.0
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal Timbrar Complemento de Pago (REP 2.0 / CFDI Tipo P) */}
+      {repTargetPago && repTargetFactura && (() => {
+        const abonoNum = parseFloat(repFormData.monto_pagado) || 0;
+        const saldoAntNum = parseFloat(repFormData.saldo_anterior) || 0;
+        const saldoInsNum = Math.max(0, Number((saldoAntNum - abonoNum).toFixed(2)));
+        const aplicaIva = repFormData.objeto_imp_dr === '02';
+        const baseIvaCalc = aplicaIva ? Number((abonoNum / 1.16).toFixed(2)) : abonoNum;
+        const ivaCalc = aplicaIva ? Number((abonoNum - baseIvaCalc).toFixed(2)) : 0;
+        const monedaRep = repTargetFactura.es_usa ? 'USD' : 'MXN';
+
+        return (
+          <div
+            className="fixed inset-0 bg-slate-900/65 backdrop-blur-sm z-[80] flex items-center justify-center p-4 animate-in fade-in print:hidden"
+            onClick={() => setRepTargetPago(null)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200 animate-in zoom-in-95 duration-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-6 py-4 bg-gradient-to-r from-[#00015c] to-[#0070c0] text-white flex items-start justify-between gap-4 shrink-0">
+                <div>
+                  <h2 className="text-lg font-extrabold flex items-center gap-2">
+                    <Receipt className="w-5 h-5 text-[#58b7ff]" />
+                    Timbrar Complemento de Pago (REP 2.0)
+                  </h2>
+                  <p className="text-xs text-blue-100 mt-0.5">
+                    Factura PPD <strong>{repTargetFactura.folio_fiscal || repTargetFactura.folio}</strong> ·{' '}
+                    <strong>{repTargetFactura.cliente?.empresa || repTargetFactura.cliente?.nombre}</strong>
+                  </p>
+                  <p className="text-[10px] font-mono text-blue-200 mt-0.5">
+                    UUID Factura PPD: {repTargetFactura.uuid_sat}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRepTargetPago(null)}
+                  className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setIsLoading(true);
+                  const res = await timbrarComplementoPagoREP(repTargetPago.id, {
+                    fecha_pago: repFormData.fecha_pago,
+                    hora_pago: repFormData.hora_pago,
+                    forma_pago_sat: repFormData.forma_pago_sat,
+                    monto_pagado: abonoNum,
+                    num_parcialidad: parseInt(repFormData.num_parcialidad, 10) || 1,
+                    saldo_anterior: saldoAntNum,
+                    num_operacion: repFormData.num_operacion,
+                    tipo_cambio: repTargetFactura.es_usa ? parseFloat(repFormData.tipo_cambio) || null : null,
+                    objeto_imp_dr: repFormData.objeto_imp_dr,
+                    rfc_emisor_cta_ord: repFormData.rfc_emisor_cta_ord || undefined,
+                    cta_ordenante: repFormData.cta_ordenante || undefined,
+                    cta_beneficiario: repFormData.cta_beneficiario || undefined,
+                    enviar_al_cliente: repFormData.enviar_al_cliente,
+                    email_cliente: repFormData.email_cliente,
+                  });
+                  setIsLoading(false);
+                  if (res.success) {
+                    setRepTargetPago(null);
+                    setRepTargetFactura(null);
+                    showNotification(
+                      `Complemento de Pago (REP 2.0) Parcialidad #${repFormData.num_parcialidad} timbrado y archivado en el historial de la factura.`,
+                      'success'
+                    );
+                  } else {
+                    showNotification(res.error || 'Error al timbrar el Complemento de Pago', 'error');
+                  }
+                }}
+                className="flex-1 overflow-y-auto p-6 space-y-5"
+              >
+                {/* Resumen visual de saldos (SAT DoctoRelacionado) */}
+                <div className="grid grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-center">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-500">Saldo Anterior</div>
+                    <div className="text-base font-mono font-extrabold text-slate-800 mt-0.5">
+                      {formatCurrency(saldoAntNum)}
+                    </div>
+                  </div>
+                  <div className="border-x border-slate-200">
+                    <div className="text-[10px] font-bold uppercase text-emerald-700">Abono (Parcialidad #{repFormData.num_parcialidad})</div>
+                    <div className="text-base font-mono font-extrabold text-emerald-700 mt-0.5">
+                      {formatCurrency(abonoNum)} {monedaRep}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-[#00015c]">Saldo Insoluto</div>
+                    <div className="text-base font-mono font-extrabold text-[#00015c] mt-0.5">
+                      {formatCurrency(saldoInsNum)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Fecha, Hora y Forma de Pago SAT */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Fecha exacta del pago *</label>
+                    <input
+                      type="date"
+                      required
+                      value={repFormData.fecha_pago}
+                      onChange={(e) => setRepFormData({ ...repFormData, fecha_pago: e.target.value })}
+                      className="w-full px-3 py-2 text-xs font-semibold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Hora exacta del pago *</label>
+                    <input
+                      type="time"
+                      required
+                      value={repFormData.hora_pago}
+                      onChange={(e) => setRepFormData({ ...repFormData, hora_pago: e.target.value })}
+                      className="w-full px-3 py-2 text-xs font-mono font-semibold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Parcialidad # *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={repFormData.num_parcialidad}
+                      onChange={(e) => setRepFormData({ ...repFormData, num_parcialidad: e.target.value })}
+                      className="w-full px-3 py-2 text-xs font-mono font-bold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Forma de Pago SAT *</label>
+                    <select
+                      required
+                      value={repFormData.forma_pago_sat}
+                      onChange={(e) => setRepFormData({ ...repFormData, forma_pago_sat: e.target.value })}
+                      className="w-full px-3 py-2 text-xs font-semibold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                    >
+                      {SAT_FORMAS_PAGO.filter((fp) => fp.clave !== '99').map((fp) => (
+                        <option key={fp.clave} value={fp.clave}>
+                          {fp.clave} - {fp.descripcion}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Núm. de Operación / Rastreo SPEI</label>
+                    <input
+                      type="text"
+                      value={repFormData.num_operacion}
+                      onChange={(e) => setRepFormData({ ...repFormData, num_operacion: e.target.value })}
+                      placeholder="Clave de rastreo, folio banco o referencia"
+                      className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Saldo Anterior *</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={repFormData.saldo_anterior}
+                      onChange={(e) => setRepFormData({ ...repFormData, saldo_anterior: e.target.value })}
+                      className="w-full px-3 py-2 text-xs font-mono font-bold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Importe Abonado *</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={repFormData.monto_pagado}
+                      onChange={(e) => setRepFormData({ ...repFormData, monto_pagado: e.target.value })}
+                      className="w-full px-3 py-2 text-xs font-mono font-bold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Objeto de Impuesto (REP 2.0)</label>
+                    <select
+                      value={repFormData.objeto_imp_dr}
+                      onChange={(e) => setRepFormData({ ...repFormData, objeto_imp_dr: e.target.value })}
+                      className="w-full px-3 py-2 text-xs font-semibold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                    >
+                      <option value="02">02 - Sí objeto (Desglose IVA 16%)</option>
+                      <option value="01">01 - No objeto de impuesto</option>
+                    </select>
+                  </div>
+                </div>
+
+                {aplicaIva && (
+                  <div className="rounded-xl bg-blue-50/70 border border-blue-200 px-3.5 py-2 text-xs text-[#00015c] flex flex-wrap items-center justify-between gap-2">
+                    <span>Desglose proporcional IVA 16% (obligatorio REP 2.0):</span>
+                    <span className="font-mono font-bold">
+                      Base: {formatCurrency(baseIvaCalc)} + IVA 16%: {formatCurrency(ivaCalc)} = {formatCurrency(abonoNum)}
+                    </span>
+                  </div>
+                )}
+
+                {repTargetFactura.es_usa && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Tipo de Cambio DOF del día del pago *</label>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      min="1"
+                      required
+                      value={repFormData.tipo_cambio}
+                      onChange={(e) => setRepFormData({ ...repFormData, tipo_cambio: e.target.value })}
+                      className="w-full sm:w-1/2 px-3 py-2 text-xs font-mono font-bold border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                    />
+                  </div>
+                )}
+
+                {/* Datos bancarios opcionales */}
+                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setRepShowBankFields((prev) => !prev)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Datos Bancarios Ordenante / Beneficiario (Opcionales SAT)</span>
+                    <ChevronDown className={`w-4 h-4 transition-transform ${repShowBankFields ? 'rotate-180' : ''}`} />
+                  </button>
+                  {repShowBankFields && (
+                    <div className="p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white border-t border-slate-100">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">RFC Banco Ordenante</label>
+                        <input
+                          type="text"
+                          value={repFormData.rfc_emisor_cta_ord}
+                          onChange={(e) => setRepFormData({ ...repFormData, rfc_emisor_cta_ord: e.target.value.toUpperCase() })}
+                          placeholder="Ej: BBA830831LJ2"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">Cuenta Ordenante</label>
+                        <input
+                          type="text"
+                          value={repFormData.cta_ordenante}
+                          onChange={(e) => setRepFormData({ ...repFormData, cta_ordenante: e.target.value })}
+                          placeholder="10 a 18 dígitos"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">Cuenta Beneficiario (Movida)</label>
+                        <input
+                          type="text"
+                          value={repFormData.cta_beneficiario}
+                          onChange={(e) => setRepFormData({ ...repFormData, cta_beneficiario: e.target.value })}
+                          placeholder="CLABE o cuenta receptora"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Envío por correo */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={repFormData.enviar_al_cliente}
+                      onChange={(e) => setRepFormData({ ...repFormData, enviar_al_cliente: e.target.checked })}
+                      className="w-4 h-4 rounded accent-[#0070c0]"
+                    />
+                    <Mail className="w-3.5 h-3.5 text-[#0070c0]" />
+                    Enviar PDF + XML del REP al cliente
+                  </label>
+                  <input
+                    type="email"
+                    value={repFormData.email_cliente}
+                    onChange={(e) => setRepFormData({ ...repFormData, email_cliente: e.target.value })}
+                    placeholder="correo@cliente.com"
+                    className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
+                  />
+                </div>
+
+                <div className="flex gap-3 pt-3 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setRepTargetPago(null)}
+                    className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold cursor-pointer"
+                  >
+                    Más tarde
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isLoading || abonoNum <= 0 || saldoAntNum + 0.05 < abonoNum}
+                    className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-[#00015c] to-[#0070c0] hover:opacity-95 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-[#00015c]/25 cursor-pointer disabled:opacity-50"
+                  >
+                    {isLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" /> Timbrando REP 2.0...
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-4 h-4" /> Confirmar y Timbrar REP 2.0
                       </>
                     )}
                   </button>

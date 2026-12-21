@@ -83,9 +83,23 @@ export default async function ClientesPage() {
                             {cliente.nombre.charAt(0)}
                           </div>
                           <div>
-                            <Link href={`/crm/clientes/${cliente.id}`} className="font-bold text-text-main group-hover:text-primary transition-colors inline-block">
-                              {cliente.nombre}
-                            </Link>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Link href={`/crm/clientes/${cliente.id}`} className="font-bold text-text-main group-hover:text-primary transition-colors inline-block">
+                                {cliente.nombre}
+                              </Link>
+                              {cliente.url_csf ? (
+                                <span
+                                  title={`CSF archivada · RFC ${cliente.rfc_taxid || ''}`}
+                                  className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                >
+                                  CSF ✓
+                                </span>
+                              ) : cliente.rfc_taxid ? (
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-slate-100 text-slate-600">
+                                  {cliente.rfc_taxid}
+                                </span>
+                              ) : null}
+                            </div>
                             <p className="text-xs text-text-muted flex items-center gap-1 mt-0.5">
                               <Building2 className="w-3 h-3" />
                               {cliente.empresa || "Sin empresa"}

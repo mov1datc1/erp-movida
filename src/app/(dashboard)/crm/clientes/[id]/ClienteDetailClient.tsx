@@ -2,14 +2,17 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { 
   ChevronLeft, Mail, Phone, Building2, MapPin, 
   Calendar, CheckCircle2, Clock, Edit2, Plus,
   FileText, PhoneCall, Users, Bot, Sparkles, MessageSquare, MoreHorizontal
 } from 'lucide-react';
 import { crearActividadCRM } from '@/app/actions/crm';
+import { CsfUploaderCard } from '@/components/fiscal/CsfUploaderCard';
 
 export default function ClienteDetailClient({ cliente }: { cliente: any }) {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState('Actividades');
   const [subTab, setSubTab] = useState('Todas');
   
@@ -165,7 +168,7 @@ export default function ClienteDetailClient({ cliente }: { cliente: any }) {
 
                 <div className="pt-4 border-t border-slate-100">
                   <p className="text-slate-500 text-xs mb-1 font-medium">Dirección Fiscal</p>
-                  <p className="text-slate-900 text-sm">{cliente.razon_social || cliente.empresa || cliente.nombre}</p>
+                  <p className="text-slate-900 text-sm font-semibold">{cliente.razon_social || cliente.empresa || cliente.nombre}</p>
                   <p className="text-slate-600 text-xs mt-1">
                     {cliente.direccion ? `${cliente.direccion}, ` : ''}
                     {cliente.colonia ? `${cliente.colonia}, ` : ''}
@@ -173,6 +176,22 @@ export default function ClienteDetailClient({ cliente }: { cliente: any }) {
                     {cliente.codigo_postal ? `C.P. ${cliente.codigo_postal}` : ''}
                     {!cliente.direccion && !cliente.colonia && !cliente.ciudad && !cliente.codigo_postal && 'Sin dirección registrada'}
                   </p>
+                </div>
+
+                {/* Expediente Permanente de Constancia de Situación Fiscal (CSF) */}
+                <div className="pt-4 border-t border-slate-100">
+                  <CsfUploaderCard
+                    mode="full"
+                    clienteId={cliente.id}
+                    saveToClient={true}
+                    existingUrlCsf={cliente.url_csf}
+                    existingFechaCsf={cliente.fecha_csf}
+                    existingEstatusSat={cliente.estatus_sat}
+                    existingRegimenFiscal={cliente.regimen_fiscal}
+                    onExtracted={() => {
+                      router.refresh();
+                    }}
+                  />
                 </div>
 
                 <div className="pt-4 border-t border-slate-100">

@@ -52,7 +52,7 @@ export async function GET(request: NextRequest) {
     const startDate = new Date(Date.UTC(yearNum, monthNum - 1, 1, 0, 0, 0));
     const endDate = new Date(Date.UTC(yearNum, monthNum, 1, 0, 0, 0));
 
-    const [facturasMes, movimientosMes, gastosStore] = await Promise.all([
+    const [facturasMes, movimientosMes, gastosStore, pagosRepMes] = await Promise.all([
       prisma.factura.findMany({
         where: {
           fecha_emision: { gte: startDate, lt: endDate },
@@ -74,6 +74,21 @@ export async function GET(request: NextRequest) {
         orderBy: { fecha: 'asc' },
       }),
       getGastosStore(),
+      prisma.pagoParcial.findMany({
+        where: {
+          fecha: { gte: startDate, lt: endDate },
+          requiere_complemento: true,
+          factura_id: { not: null },
+        },
+        include: {
+          factura: {
+            include: {
+              cliente: { select: { nombre: true, empresa: true, rfc_taxid: true } },
+            },
+          },
+        },
+        orderBy: { fecha: 'asc' },
+      }),
     ]);
 
     const comprobantesMes = (gastosStore.comprobantes || []).filter(
@@ -199,12 +214,36 @@ export async function GET(request: NextRequest) {
       { Concepto: 'Balance Neto del Mes (MXN)', Valor: Number((totalIngresosLibro - totalEgresosLibro).toFixed(2)), Notas: 'Ingresos - Egresos' },
     ];
 
+    const rowsReps = pagosRepMes.map((p) => ({
+      Fecha_Pago: p.fecha.toISOString().slice(0, 10),
+      Hora_Pago: p.hora_pago || '12:00',
+      Cliente: p.factura?.cliente?.empresa || p.factura?.cliente?.nombre || '',
+      RFC_Cliente: p.factura?.cliente?.rfc_taxid || '',
+      Factura_PPD_Folio: p.factura?.folio_fiscal || p.factura?.folio || '',
+      UUID_Factura_PPD: p.factura?.uuid_sat || '',
+      Parcialidad: p.num_parcialidad ?? 1,
+      Saldo_Anterior: p.saldo_anterior ?? '',
+      Importe_Abono: p.monto,
+      Saldo_Insoluto: p.saldo_insoluto ?? '',
+      Forma_Pago_SAT: p.forma_pago_sat || '',
+      Referencia: p.referencia || '',
+      Estatus_REP: p.uuid_complemento ? 'TIMBRADO' : 'PENDIENTE_TIMBRAR',
+      UUID_REP: p.uuid_complemento || '',
+      Link_PDF_REP: p.url_pdf_complemento || '',
+      Link_XML_REP: p.url_xml_complemento || '',
+    }));
+
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rowsResumen), 'Resumen_Contador');
     XLSX.utils.book_append_sheet(
       wb,
       XLSX.utils.json_to_sheet(rowsEmitidas.length ? rowsEmitidas : [{ Info: 'Sin facturas emitidas en este mes' }]),
       'Emitidas_CXC'
+    );
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(rowsReps.length ? rowsReps : [{ Info: 'Sin complementos de pago (REP 2.0) en este mes' }]),
+      'Complementos_REP'
     );
     XLSX.utils.book_append_sheet(
       wb,

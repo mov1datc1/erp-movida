@@ -9,12 +9,15 @@ export async function createCliente(formData: FormData) {
     const empresa = formData.get('empresa') as string
     const email = formData.get('email') as string
     const telefono = formData.get('telefono') as string
-    const rfc_taxid = formData.get('rfc_taxid') as string
-    const razon_social = formData.get('razon_social') as string
-    const direccion = formData.get('direccion') as string
-    const colonia = formData.get('colonia') as string
-    const ciudad = formData.get('ciudad') as string
-    const codigo_postal = formData.get('codigo_postal') as string
+    const rfc_taxid = ((formData.get('rfc_taxid') as string) || '').trim().toUpperCase() || null
+    const razon_social = (formData.get('razon_social') as string) || null
+    const regimen_fiscal = (formData.get('regimen_fiscal') as string) || null
+    const direccion = (formData.get('direccion') as string) || null
+    const colonia = (formData.get('colonia') as string) || null
+    const ciudad = (formData.get('ciudad') as string) || null
+    const codigo_postal = (formData.get('codigo_postal') as string) || null
+    const url_csf = (formData.get('url_csf') as string) || null
+    const estatus_sat = (formData.get('estatus_sat') as string) || null
 
     if (!nombre) {
       return { success: false, error: 'El nombre es obligatorio' }
@@ -30,16 +33,20 @@ export async function createCliente(formData: FormData) {
         telefono,
         rfc_taxid,
         razon_social,
+        regimen_fiscal,
         direccion,
         colonia,
         ciudad,
         codigo_postal,
+        ...(url_csf ? { url_csf, fecha_csf: new Date() } : {}),
+        ...(estatus_sat ? { estatus_sat } : {}),
         fuente,
         estatus: 'LEAD',
       }
     })
 
     revalidatePath('/crm/clientes')
+    revalidatePath('/crm/facturacion')
     return { success: true, data: cliente }
   } catch (error) {
     console.error("Error creating cliente:", error)
@@ -177,12 +184,15 @@ export async function updateCliente(id: string, formData: FormData) {
     const empresa = formData.get('empresa') as string
     const email = formData.get('email') as string
     const telefono = formData.get('telefono') as string
-    const rfc_taxid = formData.get('rfc_taxid') as string
-    const razon_social = formData.get('razon_social') as string
-    const direccion = formData.get('direccion') as string
-    const colonia = formData.get('colonia') as string
-    const ciudad = formData.get('ciudad') as string
-    const codigo_postal = formData.get('codigo_postal') as string
+    const rfc_taxid = ((formData.get('rfc_taxid') as string) || '').trim().toUpperCase() || null
+    const razon_social = (formData.get('razon_social') as string) || null
+    const regimen_fiscal = (formData.get('regimen_fiscal') as string) || null
+    const direccion = (formData.get('direccion') as string) || null
+    const colonia = (formData.get('colonia') as string) || null
+    const ciudad = (formData.get('ciudad') as string) || null
+    const codigo_postal = (formData.get('codigo_postal') as string) || null
+    const url_csf = (formData.get('url_csf') as string) || null
+    const estatus_sat = (formData.get('estatus_sat') as string) || null
 
     if (!nombre) {
       return { success: false, error: 'El nombre es obligatorio' }
@@ -199,15 +209,20 @@ export async function updateCliente(id: string, formData: FormData) {
         telefono,
         rfc_taxid,
         razon_social,
+        ...(regimen_fiscal !== null ? { regimen_fiscal } : {}),
         direccion,
         colonia,
         ciudad,
         codigo_postal,
+        ...(url_csf ? { url_csf, fecha_csf: new Date() } : {}),
+        ...(estatus_sat ? { estatus_sat } : {}),
         ...(fuente ? { fuente } : {}),
       }
     })
 
     revalidatePath('/crm/clientes')
+    revalidatePath(`/crm/clientes/${id}`)
+    revalidatePath('/crm/facturacion')
     return { success: true, data: cliente }
   } catch (error) {
     console.error("Error updating cliente:", error)

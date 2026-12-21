@@ -381,7 +381,7 @@ export function LineasClient({ initialLineas }: { initialLineas: any[] }) {
                     >
                       {SAT_CLAVES_UNIDAD.map((u) => (
                         <option key={u.clave} value={u.clave}>
-                          {u.clave} — {u.nombre}
+                          {u.clave} · {u.abrev} ({u.nombre})
                         </option>
                       ))}
                     </select>

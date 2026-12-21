@@ -15,6 +15,9 @@ export default async function FacturacionPage() {
       include: {
         cliente: true,
         proyecto: { select: { id: true, nombre: true, codigo: true } },
+        pagos_parciales: {
+          orderBy: { fecha: 'asc' },
+        },
         items: {
           orderBy: { orden: 'asc' },
           include: {

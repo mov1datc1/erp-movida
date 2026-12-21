@@ -33,7 +33,7 @@ async function ensureBucketExists(supabase: NonNullable<ReturnType<typeof getSup
 }
 
 export async function uploadFiscalDocument(params: {
-  folder: 'emitidas' | 'nacionales' | 'internacionales' | 'comprobantes';
+  folder: 'emitidas' | 'nacionales' | 'internacionales' | 'comprobantes' | 'csf' | 'complementos';
   monthStr?: string; // YYYY-MM
   fileName: string;
   content: Buffer;

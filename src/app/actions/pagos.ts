@@ -2,6 +2,7 @@
 
 import { prisma } from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
+import { mapFormaPagoTextToSat } from '@/lib/fiscal/satCatalogos';
 
 export async function registrarPagoParcialCxC(
   facturaId: string,
@@ -10,6 +11,8 @@ export async function registrarPagoParcialCxC(
     monto_mxn?: number;
     metodo_pago?: string;
     fuente_pago?: string;
+    forma_pago_sat?: string;
+    hora_pago?: string;
     comision?: number;
     liquidarConComision?: boolean;
     referencia?: string;
@@ -19,7 +22,10 @@ export async function registrarPagoParcialCxC(
   try {
     const factura = await prisma.factura.findUnique({
       where: { id: facturaId },
-      include: { cliente: true },
+      include: {
+        cliente: true,
+        pagos_parciales: { orderBy: { createdAt: 'asc' } },
+      },
     });
 
     if (!factura) {
@@ -85,14 +91,36 @@ export async function registrarPagoParcialCxC(
       });
     }
 
-    // 2. Crear el registro de pago parcial con desglose neto + comisión
-    await prisma.pagoParcial.create({
+    // 2. Calcular parcialidad y saldos SAT REP 2.0 + crear registro de pago parcial
+    const numParcialidad = (factura.pagos_parciales?.length || 0) + 1;
+    const saldoAnterior = Number(saldoPendiente.toFixed(2));
+    const saldoInsoluto = Math.max(0, Number((saldoAnterior - montoAplicadoFactura).toFixed(2)));
+    const horaPagoNorm =
+      data.hora_pago && /^\d{2}:\d{2}/.test(data.hora_pago.trim())
+        ? data.hora_pago.trim().slice(0, 5)
+        : new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'America/Mexico_City',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          }).format(new Date());
+    const formaPagoSat =
+      data.forma_pago_sat && data.forma_pago_sat !== '99'
+        ? data.forma_pago_sat
+        : mapFormaPagoTextToSat(fuenteLabel);
+
+    const pagoCreado = await prisma.pagoParcial.create({
       data: {
         monto: montoAplicadoFactura,
         monto_neto: data.monto,
         comision: comisionVal,
         fuente_pago: fuenteLabel,
         fecha: fechaPago,
+        hora_pago: horaPagoNorm,
+        forma_pago_sat: formaPagoSat,
+        num_parcialidad: numParcialidad,
+        saldo_anterior: saldoAnterior,
+        saldo_insoluto: saldoInsoluto,
         metodo_pago: fuenteLabel,
         referencia: data.referencia || (comisionVal > 0 ? `${fuenteLabel} (Comisión $${comisionVal.toFixed(2)})` : undefined),
         factura_id: factura.id,
@@ -113,7 +141,11 @@ export async function registrarPagoParcialCxC(
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
     revalidatePath('/oficina-virtual');
-    return { success: true };
+    return {
+      success: true,
+      pago: pagoCreado,
+      requiereComplemento: factura.metodo_pago === 'PPD' && Boolean(factura.uuid_sat),
+    };
   } catch (error: any) {
     console.error('Error al registrar pago CxC:', error);
     return { success: false, error: error.message || 'Error al procesar el pago' };

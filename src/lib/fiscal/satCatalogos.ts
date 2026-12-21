@@ -203,12 +203,15 @@ export const SAT_CLAVES_PROD_SERV: SatClaveProdServ[] = [
 ];
 
 export const SAT_CLAVES_UNIDAD = [
-  { clave: 'E48', nombre: 'Unidad de servicio', detalle: 'Recomendada para proyectos, igualas y servicios digitales' },
-  { clave: 'HUR', nombre: 'Hora', detalle: 'Consultoría, soporte o desarrollo cobrado por hora' },
-  { clave: 'ACT', nombre: 'Actividad', detalle: 'Entregables o intervenciones puntuales' },
-  { clave: 'DAY', nombre: 'Día', detalle: 'Jornadas de consultoría o soporte' },
-  { clave: 'MON', nombre: 'Mes', detalle: 'Mensualidades / suscripciones' },
-  { clave: 'H87', nombre: 'Pieza', detalle: 'Equipos físicos, licencias unitarias o hardware' },
+  { clave: 'E48', nombre: 'Unidad de servicio', abrev: 'Servicio', detalle: 'Recomendada para proyectos, igualas y servicios digitales' },
+  { clave: 'E51', nombre: 'Trabajo', abrev: 'Trabajo', detalle: 'Trabajos, desarrollos, intervenciones o entregables cerrados' },
+  { clave: 'ACT', nombre: 'Actividad', abrev: 'Actividad', detalle: 'Entregables, campañas o actividades específicas' },
+  { clave: 'HUR', nombre: 'Hora', abrev: 'Hora', detalle: 'Consultoría, soporte o desarrollo cobrado por hora' },
+  { clave: 'DAY', nombre: 'Día', abrev: 'Día', detalle: 'Jornadas de consultoría o soporte' },
+  { clave: 'MON', nombre: 'Mes', abrev: 'Mes', detalle: 'Mensualidades / suscripciones' },
+  { clave: 'H87', nombre: 'Pieza', abrev: 'Pieza', detalle: 'Equipos físicos, licencias unitarias o hardware' },
+  { clave: 'XUN', nombre: 'Unidad', abrev: 'Unidad', detalle: 'Cantidad unitaria genérica' },
+  { clave: 'C62', nombre: 'Uno', abrev: 'Cantidad', detalle: 'Cantidad / unidad sin medida física específica' },
 ] as const;
 
 export const SAT_OBJETO_IMP = [
@@ -379,6 +382,65 @@ export function getSatProdServLabel(clave: string | null | undefined): string {
 export function getSatUnitName(clave: string | null | undefined): string {
   const match = SAT_CLAVES_UNIDAD.find((u) => u.clave === clave);
   return match ? match.nombre : 'Unidad de servicio';
+}
+
+export function getSatUnitShortLabel(clave: string | null | undefined): string {
+  const match = SAT_CLAVES_UNIDAD.find((u) => u.clave === clave);
+  return match ? `${match.clave} · ${match.abrev}` : clave || 'E48 · Servicio';
+}
+
+/**
+ * Mapea un método/fuente de pago del ERP (PayPal, Transferencia, Stripe, Tarjeta, etc.)
+ * a la clave oficial c_FormaPago del SAT (nunca devuelve '99' para pagos reales).
+ */
+export function mapFormaPagoTextToSat(texto: string | null | undefined): string {
+  const s = (texto || '').toLowerCase();
+  if (/^\d{2}$/.test(s.trim()) && s.trim() !== '99') return s.trim();
+  if (/paypal|stripe|mercado\s*pago|intermediario|conekta|openpay|clip/.test(s)) return '31';
+  if (/d[ée]bito/.test(s)) return '28';
+  if (/cr[ée]dito|tarjeta/.test(s)) return '04';
+  if (/efectivo|cash/.test(s)) return '01';
+  if (/cheque/.test(s)) return '02';
+  if (/compensaci[óo]n/.test(s)) return '17';
+  if (/anticipo/.test(s)) return '30';
+  return '03'; // Transferencia electrónica de fondos (SPEI / Banco / Zelle)
+}
+
+/**
+ * Mapea el texto de Régimen Fiscal que aparece en una Constancia de Situación Fiscal (CSF)
+ * al código oficial SAT de 3 dígitos (601, 612, 626, etc.).
+ */
+export function mapRegimenTextToSatCode(texto: string | null | undefined): string | null {
+  if (!texto) return null;
+  const trimmed = texto.trim();
+  const codeMatch = trimmed.match(/\b(60[135678]|61[012456]|62[0123456])\b/);
+  if (codeMatch) return codeMatch[1];
+
+  const norm = trimmed
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (norm.includes('simplificado de confianza') || norm.includes('resico')) return '626';
+  if (norm.includes('general de ley personas morales')) return '601';
+  if (norm.includes('fines no lucrativos')) return '603';
+  if (norm.includes('sueldos y salarios') || norm.includes('asimilados a salarios')) return '605';
+  if (norm.includes('arrendamiento')) return '606';
+  if (norm.includes('enajenacion o adquisicion de bienes')) return '607';
+  if (norm.includes('demas ingresos')) return '608';
+  if (norm.includes('residentes en el extranjero')) return '610';
+  if (norm.includes('dividendos')) return '611';
+  if (norm.includes('actividades empresariales y profesionales')) return '612';
+  if (norm.includes('intereses')) return '614';
+  if (norm.includes('premios')) return '615';
+  if (norm.includes('sin obligaciones fiscales')) return '616';
+  if (norm.includes('cooperativas de produccion')) return '620';
+  if (norm.includes('incorporacion fiscal')) return '621';
+  if (norm.includes('agricolas') || norm.includes('ganaderas') || norm.includes('silvicolas')) return '622';
+  if (norm.includes('grupos de sociedades')) return '623';
+  if (norm.includes('coordinados')) return '624';
+  if (norm.includes('plataformas tecnologicas')) return '625';
+  return null;
 }
 
 export function isUsoCompatibleWithRegimen(usoCfdi: string, regimenFiscal: string): boolean {

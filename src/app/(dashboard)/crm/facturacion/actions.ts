@@ -787,3 +787,285 @@ export async function ejecutarFacturasRecurrentesAction() {
     return { success: false, error: error?.message || 'Error al generar facturas recurrentes' };
   }
 }
+
+// =========================================================================
+// COMPLEMENTO DE PAGO (REP 2.0 / CFDI TIPO 'P') PARA FACTURAS PPD
+// =========================================================================
+
+export type TimbradoREPInput = {
+  fecha_pago: string;        // YYYY-MM-DD
+  hora_pago: string;         // HH:mm
+  forma_pago_sat: string;    // '03', '31', '04', '28', '01', '02', etc. (NO '99')
+  monto_pagado?: number;     // Importe del abono
+  num_parcialidad: number;   // 1, 2, 3...
+  saldo_anterior: number;    // ImpSaldoAnt antes del abono
+  num_operacion?: string;    // Referencia / clave de rastreo SPEI
+  tipo_cambio?: number | null; // Si USD
+  rfc_emisor_cta_ord?: string;
+  cta_ordenante?: string;
+  cta_beneficiario?: string;
+  objeto_imp_dr?: string;    // '02' (default IVA 16%) | '01' (No objeto)
+  enviar_al_cliente?: boolean;
+  email_cliente?: string;
+};
+
+export async function timbrarComplementoPagoREP(pagoId: string, repData: TimbradoREPInput) {
+  try {
+    const pago = await prisma.pagoParcial.findUnique({
+      where: { id: pagoId },
+      include: {
+        factura: {
+          include: {
+            cliente: true,
+            pagos_parciales: { orderBy: { createdAt: 'asc' } },
+          },
+        },
+      },
+    });
+
+    if (!pago || !pago.factura) {
+      return { success: false, error: 'Pago o factura asociada no encontrada.' };
+    }
+
+    const factura = pago.factura;
+    if (pago.uuid_complemento || pago.complemento_id) {
+      return { success: false, error: 'Este abono ya tiene un Complemento de Pago (REP 2.0) timbrado.' };
+    }
+    if (factura.metodo_pago !== 'PPD') {
+      return { success: false, error: 'Solo las facturas timbradas con Método de Pago PPD llevan Complemento de Pago (REP).' };
+    }
+    if (!factura.uuid_sat) {
+      return { success: false, error: 'La factura PPD original debe estar timbrada ante el SAT (tener UUID) antes de emitir un REP.' };
+    }
+
+    const cliente = factura.cliente;
+    const rfcFinal = (cliente.rfc_taxid || '').trim().toUpperCase();
+    const cpFinal = (cliente.codigo_postal || '').trim();
+    const regimenFinal = (cliente.regimen_fiscal || '').trim();
+    const legalNameSAT = normalizeLegalNameForSAT(cliente.razon_social || cliente.empresa || cliente.nombre);
+
+    if (!rfcFinal || !/^\d{5}$/.test(cpFinal) || !regimenFinal || !legalNameSAT) {
+      return {
+        success: false,
+        error: 'El cliente debe tener RFC, Razón Social, Régimen Fiscal y Código Postal (5 dígitos) completos para timbrar el REP.',
+      };
+    }
+
+    if (!repData.forma_pago_sat || repData.forma_pago_sat === '99') {
+      return {
+        success: false,
+        error: 'En un Complemento de Pago (REP) la Forma de Pago NO puede ser "99 - Por definir". Elige la forma real (03 SPEI, 31 Intermediario, 04/28 Tarjeta, etc.).',
+      };
+    }
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(repData.fecha_pago || '')) {
+      return { success: false, error: 'Indica una Fecha de Pago válida (YYYY-MM-DD).' };
+    }
+    const horaClean = /^\d{2}:\d{2}/.test(repData.hora_pago || '') ? repData.hora_pago.trim().slice(0, 5) : '12:00';
+    const fechaIso = `${repData.fecha_pago}T${horaClean}:00-06:00`;
+
+    const montoPagado = Number((repData.monto_pagado ?? pago.monto).toFixed(2));
+    const saldoAnterior = Number((repData.saldo_anterior ?? pago.saldo_anterior ?? factura.monto_total).toFixed(2));
+    const numParcialidad = Math.max(1, Math.floor(Number(repData.num_parcialidad) || 1));
+
+    if (montoPagado <= 0) {
+      return { success: false, error: 'El monto del abono debe ser mayor a 0.' };
+    }
+    if (saldoAnterior + 0.05 < montoPagado) {
+      return {
+        success: false,
+        error: `El saldo anterior ($${saldoAnterior.toFixed(2)}) no puede ser menor al importe pagado ($${montoPagado.toFixed(2)}).`,
+      };
+    }
+
+    const saldoInsoluto = Math.max(0, Number((saldoAnterior - montoPagado).toFixed(2)));
+    const moneda = factura.es_usa ? 'USD' : 'MXN';
+    if (moneda === 'USD' && (!repData.tipo_cambio || repData.tipo_cambio <= 0)) {
+      return { success: false, error: 'Para un REP en USD debes indicar el Tipo de Cambio (DOF) del día del pago.' };
+    }
+
+    const objetoImpDr = repData.objeto_imp_dr === '01' ? '01' : '02';
+    const baseIva = Number((montoPagado / 1.16).toFixed(6));
+
+    const { getFacturapiClient } = await import('@/lib/facturapi');
+    const { uploadFiscalDocument } = await import('@/lib/fiscal/storageHelper');
+    const facturapi = await getFacturapiClient();
+
+    const emailFinal = (repData.email_cliente ?? cliente.email ?? '').trim() || undefined;
+    const customer = await facturapi.customers.create({
+      legal_name: legalNameSAT,
+      tax_id: rfcFinal,
+      tax_system: regimenFinal,
+      address: { zip: cpFinal },
+      email: emailFinal,
+    });
+
+    const relatedDoc: Record<string, any> = {
+      uuid: factura.uuid_sat,
+      amount: montoPagado,
+      installment: numParcialidad,
+      last_balance: saldoAnterior,
+      currency: moneda,
+      ...(moneda === 'USD' && repData.tipo_cambio ? { exchange: Number(repData.tipo_cambio) } : {}),
+      folio_number: factura.folio_fiscal || factura.folio,
+      taxability: objetoImpDr,
+      taxes:
+        objetoImpDr === '02'
+          ? [{ base: baseIva, type: 'IVA', rate: 0.16, factor: 'Tasa', withholding: false }]
+          : [],
+    };
+
+    const paymentNode: Record<string, any> = {
+      date: fechaIso,
+      payment_form: repData.forma_pago_sat,
+      currency: moneda,
+      ...(moneda === 'USD' && repData.tipo_cambio ? { exchange: Number(repData.tipo_cambio) } : {}),
+      ...(repData.num_operacion?.trim() ? { numOperacion: repData.num_operacion.trim() } : {}),
+      ...(repData.rfc_emisor_cta_ord?.trim() ? { rfcEmisorCtaOrd: repData.rfc_emisor_cta_ord.trim().toUpperCase() } : {}),
+      ...(repData.cta_ordenante?.trim() ? { ctaOrdenante: repData.cta_ordenante.trim() } : {}),
+      ...(repData.cta_beneficiario?.trim() ? { ctaBeneficiario: repData.cta_beneficiario.trim() } : {}),
+      related_documents: [relatedDoc],
+    };
+
+    // Timbrar CFDI Tipo 'P' (REP 2.0) en Facturapi
+    const repInvoice = await facturapi.invoices.create({
+      type: 'P',
+      customer: customer.id,
+      complements: [
+        {
+          type: 'pago',
+          data: [paymentNode],
+        },
+      ],
+    });
+
+    // Descargar y archivar PDF y XML del REP en Supabase Storage
+    const monthStr = repData.fecha_pago.slice(0, 7);
+    const safeFolio = (factura.folio_fiscal || factura.folio).replace(/[^a-zA-Z0-9_-]/g, '');
+    const baseFile = `REP_${safeFolio}_P${numParcialidad}_${repInvoice.folio_number || repInvoice.id.slice(-6)}`;
+    let urlPdf: string | null = repInvoice.verification_url || null;
+    let urlXml: string | null = repInvoice.verification_url || null;
+
+    const streamToBuffer = async (stream: any): Promise<Buffer | null> => {
+      if (!stream) return null;
+      if (Buffer.isBuffer(stream)) return stream;
+      if (typeof stream[Symbol.asyncIterator] === 'function') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of stream) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        return Buffer.concat(chunks);
+      }
+      return null;
+    };
+
+    try {
+      const [pdfStream, xmlStream] = await Promise.all([
+        facturapi.invoices.downloadPdf(repInvoice.id),
+        facturapi.invoices.downloadXml(repInvoice.id),
+      ]);
+      const [pdfBuf, xmlBuf] = await Promise.all([
+        streamToBuffer(pdfStream),
+        streamToBuffer(xmlStream),
+      ]);
+      const [storedPdf, storedXml] = await Promise.all([
+        pdfBuf
+          ? uploadFiscalDocument({
+              folder: 'complementos',
+              monthStr,
+              fileName: `${baseFile}.pdf`,
+              content: pdfBuf,
+              contentType: 'application/pdf',
+            })
+          : Promise.resolve(null),
+        xmlBuf
+          ? uploadFiscalDocument({
+              folder: 'complementos',
+              monthStr,
+              fileName: `${baseFile}.xml`,
+              content: xmlBuf,
+              contentType: 'application/xml',
+            })
+          : Promise.resolve(null),
+      ]);
+      if (storedPdf) urlPdf = storedPdf;
+      if (storedXml) urlXml = storedXml;
+    } catch (dlErr) {
+      console.warn('[Facturapi REP] No se pudieron archivar binarios PDF/XML, usando verification_url:', dlErr);
+    }
+
+    // Enviar PDF y XML al cliente por correo si se solicitó
+    if (repData.enviar_al_cliente !== false && emailFinal) {
+      try {
+        await facturapi.invoices.sendByEmail(repInvoice.id, { email: emailFinal });
+      } catch (mailErr) {
+        console.warn('[Facturapi REP] Timbrado OK pero falló sendByEmail:', mailErr);
+      }
+    }
+
+    const updatedPago = await prisma.pagoParcial.update({
+      where: { id: pagoId },
+      data: {
+        fecha: new Date(`${repData.fecha_pago}T${horaClean}:00-06:00`),
+        hora_pago: horaClean,
+        forma_pago_sat: repData.forma_pago_sat,
+        num_parcialidad: numParcialidad,
+        saldo_anterior: saldoAnterior,
+        saldo_insoluto: saldoInsoluto,
+        referencia: repData.num_operacion?.trim() || pago.referencia,
+        requiere_complemento: true,
+        complemento_id: repInvoice.id,
+        uuid_complemento: repInvoice.uuid,
+        folio_complemento: repInvoice.folio_number?.toString() || repInvoice.id,
+        fecha_timbrado_complemento: new Date(),
+        url_pdf_complemento: urlPdf,
+        url_xml_complemento: urlXml,
+      },
+    });
+
+    await prisma.agentActivityLog
+      .create({
+        data: {
+          agent_key: 'factura',
+          tipo: 'ok',
+          titulo: `Complemento de Pago (REP 2.0) timbrado · Parcialidad #${numParcialidad} (${factura.folio})`,
+          detalle: `UUID REP: ${repInvoice.uuid} · Abono: $${montoPagado.toFixed(2)} ${moneda} · Saldo insoluto: $${saldoInsoluto.toFixed(2)}`,
+          referencia_tipo: 'FACTURA',
+          referencia_id: factura.id,
+          ejecutado_por: 'Facturapi REP 2.0',
+        },
+      })
+      .catch(() => null);
+
+    revalidatePath('/crm/facturacion');
+    revalidatePath('/contable');
+    revalidatePath('/oficina-virtual');
+    return { success: true, pago: updatedPago };
+  } catch (error: any) {
+    console.error('Error timbrando Complemento de Pago REP 2.0:', error);
+    return { success: false, error: error?.message || 'Error desconocido al timbrar el Complemento de Pago' };
+  }
+}
+
+export async function reenviarComplementoPagoREP(pagoId: string, emailOverride?: string) {
+  try {
+    const pago = await prisma.pagoParcial.findUnique({
+      where: { id: pagoId },
+      include: { factura: { include: { cliente: true } } },
+    });
+    if (!pago?.complemento_id) {
+      return { success: false, error: 'Este abono no tiene un Complemento de Pago timbrado en Facturapi.' };
+    }
+    const email = (emailOverride || pago.factura?.cliente?.email || '').trim();
+    if (!email) {
+      return { success: false, error: 'El cliente no tiene correo electrónico configurado.' };
+    }
+    const { getFacturapiClient } = await import('@/lib/facturapi');
+    const facturapi = await getFacturapiClient();
+    await facturapi.invoices.sendByEmail(pago.complemento_id, { email });
+    return { success: true, email };
+  } catch (error: any) {
+    console.error('Error reenviando REP:', error);
+    return { success: false, error: error?.message || 'No se pudo reenviar el Complemento de Pago' };
+  }
+}
