@@ -104,9 +104,16 @@ export async function createNextCyclePayableFromTemplate(params: {
 
   const [ny, nm] = nextDueIso.split('-').map(Number);
   const cycleLabel = `${MONTH_NAMES_ES[(nm || 1) - 1]} ${ny}`;
+  const periodoMes = `${ny}-${String(nm || 1).padStart(2, '0')}`;
   const cleanDescBase = (tpl.descripcion || `Suscripción ${tpl.proveedor.nombre}`)
+    .replace(/\s*\(Horas por confirmar\)/gi, '')
     .replace(/\s*·\s*(Enero|Febrero|Marzo|Abril|Mayo|Junio|Julio|Agosto|Septiembre|Octubre|Noviembre|Diciembre)\s+\d{4}$/i, '')
     .trim();
+
+  const isVariable = Boolean(tpl.es_monto_variable);
+  const descNueva = isVariable
+    ? `${cleanDescBase} · ${cycleLabel} (Horas por confirmar)`
+    : `${cleanDescBase} · ${cycleLabel}`;
 
   const folio = `CXP-${Math.floor(1000 + Math.random() * 9000)}`;
   const created = await prisma.cuentaPorPagar.create({
@@ -115,14 +122,20 @@ export async function createNextCyclePayableFromTemplate(params: {
       fecha_emision: new Date(),
       fecha_vencimiento: nextDueDate,
       monto_total: tpl.monto_total,
-      descripcion: `${cleanDescBase} · ${cycleLabel}`,
-      categoria: tpl.categoria || 'Suscripciones SaaS e IA',
+      descripcion: descNueva,
+      categoria: tpl.categoria || (isVariable ? 'Honorarios y Desarrollo' : 'Suscripciones SaaS e IA'),
       estatus: 'PENDIENTE',
       proveedor_id: tpl.proveedor_id,
       proyecto_id: tpl.proyecto_id,
       moneda: tpl.moneda || 'MXN',
       monto_usd: tpl.monto_usd,
+      monto_pagado_usd: 0,
+      tipo_cambio_ref: tpl.tipo_cambio_ref,
       medio_pago_habitual: tpl.medio_pago_habitual,
+      es_monto_variable: isVariable,
+      horas_trabajadas: isVariable ? null : tpl.horas_trabajadas,
+      tarifa_hora: tpl.tarifa_hora,
+      periodo_mes: periodoMes,
       es_recurrente: false,
       recurrencia_activa: false,
       cuenta_origen_id: tpl.id,

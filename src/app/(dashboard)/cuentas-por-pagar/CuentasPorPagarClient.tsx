@@ -1,12 +1,12 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, FolderKanban, Repeat, X } from "lucide-react";
-import { createCuentaPorPagar, updateCuentaPorPagar, eliminarCuentaPorPagar, markCuentaAsPagada, saveFavoritoCXP, deleteFavoritoCXP, createProveedor, configurarRecurrenciaCxp, ejecutarCxpRecurrentesAction } from './actions';
+import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, FolderKanban, Repeat, X, Users, SlidersHorizontal, Globe, Receipt } from "lucide-react";
+import { createCuentaPorPagar, updateCuentaPorPagar, ajustarHorasConsultorCxp, eliminarCuentaPorPagar, markCuentaAsPagada, saveFavoritoCXP, deleteFavoritoCXP, createProveedor, configurarRecurrenciaCxp, ejecutarCxpRecurrentesAction } from './actions';
 import { registrarPagoParcialCxP } from '@/app/actions/pagos';
 
 export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyectos = [] }: { cuentas: any[], proveedores: any[], favoritos: any[], proyectos?: any[] }) {
-  const [activeTab, setActiveTab] = useState<'por_pagar' | 'recurrentes' | 'historial'>('por_pagar');
+  const [activeTab, setActiveTab] = useState<'por_pagar' | 'consultores' | 'recurrentes' | 'historial'>('por_pagar');
   const [searchTerm, setSearchTerm] = useState('');
   const [dateFilter, setDateFilter] = useState('all');
   const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
@@ -18,6 +18,8 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
   const [showFavoritos, setShowFavoritos] = useState(false);
   const [favSearchTerm, setFavSearchTerm] = useState('');
   
+  const currentMonthStr = new Date().toISOString().slice(0, 7);
+
   const [formData, setFormData] = useState({ 
     proveedor_id: '', 
     monto_total: '',
@@ -27,13 +29,41 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
     proyecto_id: '',
     moneda: 'MXN',
     monto_usd: '',
+    tipo_cambio_ref: '20.00',
     medio_pago_habitual: '',
+    es_monto_variable: false,
+    horas_trabajadas: '',
+    tarifa_hora: '',
+    periodo_mes: currentMonthStr,
     es_recurrente: false,
     recurrencia_frecuencia: 'MENSUAL' as 'MENSUAL' | 'QUINCENAL' | 'TRIMESTRAL' | 'ANUAL',
-    recurrencia_dia_mes: 15,
+    recurrencia_dia_mes: 30,
     recurrencia_duracion: 'INFINITA' as 'INFINITA' | '3_MESES' | '6_MESES' | '12_MESES' | 'HASTA_FECHA',
     recurrencia_fecha_fin: '',
   });
+
+  // Modal Ajuste Rápido de Horas / Total del Mes (Consultores Variables)
+  const [horasModalCuenta, setHorasModalCuenta] = useState<any>(null);
+  const [horasForm, setHorasForm] = useState({
+    horas_trabajadas: '',
+    tarifa_hora: '',
+    monto_total_moneda: '',
+    tipo_cambio_ref: '20.00',
+    periodo_mes: currentMonthStr,
+  });
+
+  const openHorasModal = (c: any, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const isUsd = (c.moneda || 'MXN').toUpperCase() === 'USD';
+    setHorasModalCuenta(c);
+    setHorasForm({
+      horas_trabajadas: c.horas_trabajadas ? String(c.horas_trabajadas) : '',
+      tarifa_hora: c.tarifa_hora ? String(c.tarifa_hora) : (c.proveedor?.tarifa_hora_default ? String(c.proveedor.tarifa_hora_default) : ''),
+      monto_total_moneda: isUsd && c.monto_usd ? String(c.monto_usd) : String(c.monto_total || ''),
+      tipo_cambio_ref: c.tipo_cambio_ref ? String(c.tipo_cambio_ref) : '20.00',
+      periodo_mes: c.periodo_mes || currentMonthStr,
+    });
+  };
 
   // Modal Configurar Recurrencia CXP
   const [recurrenciaCuenta, setRecurrenciaCuenta] = useState<any>(null);
@@ -43,6 +73,7 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
     dia_mes: 15,
     duracion: 'INFINITA' as 'INFINITA' | '3_MESES' | '6_MESES' | '12_MESES' | 'HASTA_FECHA',
     fecha_fin: '',
+    es_monto_variable: false,
     programar_proximo_ahora: false,
   });
   const [isRunningRecurrencia, setIsRunningRecurrencia] = useState(false);
@@ -58,6 +89,7 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
       dia_mes: defaultDay,
       duracion: (c.recurrencia_duracion || 'INFINITA') as any,
       fecha_fin: c.recurrencia_fecha_fin ? new Date(c.recurrencia_fecha_fin).toISOString().slice(0, 10) : '',
+      es_monto_variable: Boolean(c.es_monto_variable),
       programar_proximo_ahora: false,
     });
   };
@@ -65,18 +97,25 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
   // For printing
   const [printData, setPrintData] = useState<any>(null);
 
-  // For partial payments
+  // For partial payments (MXN & USD with FX rate)
   const [isPagoModalOpen, setIsPagoModalOpen] = useState(false);
   const [pagoFormData, setPagoFormData] = useState({
     monto: '',
+    tipo_cambio: '20.00',
     fecha: new Date().toISOString().split('T')[0],
-    metodo_pago: 'Transferencia',
+    metodo_pago: 'Zelle',
     referencia: ''
   });
 
-  // New Proveedor modal
+  // New Proveedor / Consultor modal
   const [isProveedorModalOpen, setIsProveedorModalOpen] = useState(false);
   const [newProveedorName, setNewProveedorName] = useState('');
+  const [newProveedorEmpresa, setNewProveedorEmpresa] = useState('');
+  const [newProveedorEsConsultor, setNewProveedorEsConsultor] = useState(false);
+  const [newProveedorAlias, setNewProveedorAlias] = useState('');
+  const [newProveedorMoneda, setNewProveedorMoneda] = useState<'MXN' | 'USD'>('USD');
+  const [newProveedorTarifa, setNewProveedorTarifa] = useState('');
+  const [newProveedorMedio, setNewProveedorMedio] = useState('Zelle / ACH');
 
   // Dropdown States
   const [showProvDropdown, setShowProvDropdown] = useState(false);
@@ -126,6 +165,17 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
     [cuentas]
   );
 
+  const consultoresCuentas = useMemo(
+    () => cuentas.filter((c) => c.es_monto_variable || c.proveedor?.es_consultor),
+    [cuentas]
+  );
+
+  const saldoConsultoresUsd = useMemo(() => {
+    return consultoresCuentas
+      .filter((c) => (c.moneda || 'MXN').toUpperCase() === 'USD' && c.estatus !== 'PAGADA' && c.estatus !== 'CANCELADA')
+      .reduce((acc, c) => acc + Math.max(0, Number(c.monto_usd || 0) - Number(c.monto_pagado_usd || 0)), 0);
+  }, [consultoresCuentas]);
+
   const gastoFijoMensualEstimado = useMemo(() => {
     return recurrentesActivas.reduce((acc, c) => {
       const freq = (c.recurrencia_frecuencia || 'MENSUAL').toUpperCase();
@@ -153,6 +203,8 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
       // Tab Filter
       if (activeTab === 'por_pagar') {
         if (c.estatus !== 'PENDIENTE' && c.estatus !== 'VENCIDA' && c.estatus !== 'PAGADA_PARCIALMENTE') return false;
+      } else if (activeTab === 'consultores') {
+        if (!c.es_monto_variable && !c.proveedor?.es_consultor) return false;
       } else if (activeTab === 'recurrentes') {
         if (!c.es_recurrente) return false;
       } else {
@@ -193,38 +245,62 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
     proyecto_id: '',
     moneda: 'MXN',
     monto_usd: '',
+    tipo_cambio_ref: '20.00',
     medio_pago_habitual: '',
+    es_monto_variable: false,
+    horas_trabajadas: '',
+    tarifa_hora: '',
+    periodo_mes: currentMonthStr,
     es_recurrente: false,
     recurrencia_frecuencia: 'MENSUAL' as 'MENSUAL' | 'QUINCENAL' | 'TRIMESTRAL' | 'ANUAL',
-    recurrencia_dia_mes: 15,
+    recurrencia_dia_mes: 30,
     recurrencia_duracion: 'INFINITA' as 'INFINITA' | '3_MESES' | '6_MESES' | '12_MESES' | 'HASTA_FECHA',
     recurrencia_fecha_fin: '',
   };
 
-  const openNewModal = () => {
+  const openNewModal = (asConsultor = false) => {
     setEditingId(null);
     setPrintData(null);
-    setFormData(emptyCxpForm);
+    setFormData(
+      asConsultor
+        ? {
+            ...emptyCxpForm,
+            moneda: 'USD',
+            categoria: 'Honorarios y Desarrollo',
+            medio_pago_habitual: 'Zelle / Transferencia ACH',
+            es_monto_variable: true,
+            es_recurrente: true,
+            recurrencia_dia_mes: 30,
+            descripcion: `Honorarios consultor · ${currentMonthStr}`,
+          }
+        : emptyCxpForm
+    );
     setShowFavoritos(false);
     setFavSearchTerm('');
     setIsModalOpen(true);
   };
 
   const openEditModal = (cuenta: any) => {
+    const isUsd = (cuenta.moneda || 'MXN').toUpperCase() === 'USD';
     setEditingId(cuenta.id);
     setFormData({
       proveedor_id: cuenta.proveedor_id,
-      monto_total: cuenta.monto_total.toString(),
+      monto_total: isUsd && cuenta.monto_usd ? String(cuenta.monto_usd) : cuenta.monto_total.toString(),
       fecha_vencimiento: cuenta.fecha_vencimiento ? new Date(cuenta.fecha_vencimiento).toISOString().split('T')[0] : '',
       descripcion: cuenta.descripcion || '',
       categoria: cuenta.categoria || '',
       proyecto_id: cuenta.proyecto_id || '',
       moneda: cuenta.moneda || 'MXN',
       monto_usd: cuenta.monto_usd ? String(cuenta.monto_usd) : '',
+      tipo_cambio_ref: cuenta.tipo_cambio_ref ? String(cuenta.tipo_cambio_ref) : '20.00',
       medio_pago_habitual: cuenta.medio_pago_habitual || '',
+      es_monto_variable: Boolean(cuenta.es_monto_variable),
+      horas_trabajadas: cuenta.horas_trabajadas ? String(cuenta.horas_trabajadas) : '',
+      tarifa_hora: cuenta.tarifa_hora ? String(cuenta.tarifa_hora) : '',
+      periodo_mes: cuenta.periodo_mes || currentMonthStr,
       es_recurrente: Boolean(cuenta.es_recurrente && cuenta.recurrencia_activa),
       recurrencia_frecuencia: (cuenta.recurrencia_frecuencia || 'MENSUAL') as any,
-      recurrencia_dia_mes: cuenta.recurrencia_dia_mes || 15,
+      recurrencia_dia_mes: cuenta.recurrencia_dia_mes || 30,
       recurrencia_duracion: (cuenta.recurrencia_duracion || 'INFINITA') as any,
       recurrencia_fecha_fin: cuenta.recurrencia_fecha_fin ? new Date(cuenta.recurrencia_fecha_fin).toISOString().slice(0, 10) : '',
     });
@@ -296,12 +372,37 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
   const handleCreateProveedor = async (e: any) => {
     e.preventDefault();
     setIsLoading(true);
-    const res = await createProveedor({ nombre: newProveedorName });
+    const res = await createProveedor({
+      nombre: newProveedorName,
+      empresa: newProveedorEmpresa || undefined,
+      es_consultor: newProveedorEsConsultor,
+      alias_pago: newProveedorAlias || undefined,
+      moneda_default: newProveedorEsConsultor ? newProveedorMoneda : 'MXN',
+      tarifa_hora_default: newProveedorTarifa ? parseFloat(newProveedorTarifa) : null,
+      medio_pago_default: newProveedorEsConsultor ? newProveedorMedio : undefined,
+    });
     setIsLoading(false);
     if (res.success) {
       setIsProveedorModalOpen(false);
       setNewProveedorName('');
-      if (res.data) setFormData({...formData, proveedor_id: res.data.id});
+      setNewProveedorEmpresa('');
+      setNewProveedorAlias('');
+      setNewProveedorTarifa('');
+      if (res.data) {
+        setFormData({
+          ...formData,
+          proveedor_id: res.data.id,
+          ...(res.data.es_consultor
+            ? {
+                moneda: res.data.moneda_default || 'USD',
+                es_monto_variable: true,
+                tarifa_hora: res.data.tarifa_hora_default ? String(res.data.tarifa_hora_default) : formData.tarifa_hora,
+                medio_pago_habitual: res.data.medio_pago_default || 'Zelle / ACH',
+                categoria: formData.categoria || 'Honorarios y Desarrollo',
+              }
+            : {}),
+        });
+      }
     } else {
       alert(res.error);
     }
@@ -325,13 +426,24 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
           <h1 className="text-3xl font-bold text-primary tracking-tight">Cuentas por Pagar</h1>
           <p className="text-text-muted mt-1">Control de pagos a proveedores y obligaciones.</p>
         </div>
-        <button 
-          onClick={openNewModal}
-          className="bg-primary hover:bg-primary-light text-white px-4 py-2 rounded-xl flex items-center gap-2 font-semibold transition-colors shadow-lg shadow-primary/20 print:hidden"
-        >
-          <Plus className="w-5 h-5" />
-          Nuevo Egreso por Pagar
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 print:hidden">
+          <button
+            type="button"
+            onClick={() => openNewModal(true)}
+            className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl flex items-center gap-2 font-semibold text-sm transition-colors shadow-lg shadow-emerald-600/20"
+            title="Crear cuenta mensual variable por horas en USD para un consultor (ej. Joel, Adonis)"
+          >
+            <Users className="w-4 h-4" />
+            + Consultor Variable (USD)
+          </button>
+          <button 
+            onClick={() => openNewModal(false)}
+            className="bg-primary hover:bg-primary-light text-white px-4 py-2 rounded-xl flex items-center gap-2 font-semibold text-sm transition-colors shadow-lg shadow-primary/20"
+          >
+            <Plus className="w-4 h-4" />
+            Nuevo Egreso por Pagar
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 print-cards">
@@ -360,9 +472,13 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
           <div className="p-2 bg-blue-50 text-[#0070c0] w-fit rounded-xl mb-4">
             <Repeat className="w-6 h-6" />
           </div>
-          <p className="text-slate-500 font-medium text-sm">Suscripciones / Recurrentes ({recurrentesActivas.length})</p>
+          <p className="text-slate-500 font-medium text-sm">Suscripciones / Consultores ({recurrentesActivas.length})</p>
           <h3 className="text-3xl font-bold text-[#00015c] mt-1 tracking-tight">{formatCurrency(gastoFijoMensualEstimado)}</h3>
-          <p className="text-xs font-medium text-slate-400 mt-2">Gasto fijo mensual proyectado (auto-programado)</p>
+          <p className="text-xs font-medium text-slate-400 mt-2">
+            {saldoConsultoresUsd > 0
+              ? `Consultores USD pendientes: $${saldoConsultoresUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD`
+              : 'Gasto mensual proyectado (fijo + variable)'}
+          </p>
         </div>
       </div>
 
@@ -371,15 +487,24 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
           <div className="flex px-6 pt-2 gap-2 overflow-x-auto">
             <button
               onClick={() => setActiveTab('por_pagar')}
-              className={`px-6 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${
+              className={`px-5 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${
                 activeTab === 'por_pagar' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
               }`}
             >
               Cuentas por Pagar
             </button>
             <button
+              onClick={() => setActiveTab('consultores')}
+              className={`px-5 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+                activeTab === 'consultores' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              Consultores / Variables ({consultoresCuentas.length})
+            </button>
+            <button
               onClick={() => setActiveTab('recurrentes')}
-              className={`px-6 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-5 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'recurrentes' ? 'border-[#0070c0] text-[#00015c]' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
               }`}
             >
@@ -512,7 +637,14 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                           <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-sans font-bold">
                             <Repeat className="w-2.5 h-2.5" />
                             Día {cuenta.recurrencia_dia_mes || 15} · {cuenta.recurrencia_frecuencia || 'MENSUAL'}
+                            {cuenta.es_monto_variable ? ' · Variable' : ''}
                             {cuenta.recurrencia_total_ciclos ? ` (${cuenta.recurrencia_ciclos_generados || 0}/${cuenta.recurrencia_total_ciclos})` : ' · ∞'}
+                          </span>
+                        )}
+                        {cuenta.es_monto_variable && !cuenta.recurrencia_activa && (
+                          <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-sans font-bold">
+                            <Users className="w-2.5 h-2.5" />
+                            Variable{cuenta.periodo_mes ? ` · ${cuenta.periodo_mes}` : ''}
                           </span>
                         )}
                         {cuenta.es_recurrente && !cuenta.recurrencia_activa && (
@@ -522,23 +654,84 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                         )}
                       </td>
                       <td className="px-6 py-4">
-                        <p className={`font-bold ${isVencida ? 'text-red-900' : 'text-text-main'}`}>{cuenta.proveedor.nombre}</p>
-                        {cuenta.descripcion && <p className="text-xs text-text-muted mt-0.5 truncate max-w-[230px]">{cuenta.descripcion}</p>}
-                        {cuenta.medio_pago_habitual && (
-                          <p className="text-[10px] text-slate-400 mt-0.5">{cuenta.medio_pago_habitual}</p>
-                        )}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className={`font-bold ${isVencida ? 'text-red-900' : 'text-text-main'}`}>{cuenta.proveedor.nombre}</p>
+                          {cuenta.proveedor.empresa && cuenta.proveedor.empresa !== cuenta.proveedor.nombre && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                              {cuenta.proveedor.empresa}
+                            </span>
+                          )}
+                        </div>
+                        {cuenta.descripcion && <p className="text-xs text-text-muted mt-0.5 truncate max-w-[240px]">{cuenta.descripcion}</p>}
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          {cuenta.horas_trabajadas ? (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              {cuenta.horas_trabajadas} hrs{cuenta.tarifa_hora ? ` × $${cuenta.tarifa_hora}/hr` : ''}
+                            </span>
+                          ) : cuenta.es_monto_variable ? (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                              Horas por confirmar
+                            </span>
+                          ) : null}
+                          {cuenta.medio_pago_habitual && (
+                            <span className="text-[10px] text-slate-400">{cuenta.medio_pago_habitual}</span>
+                          )}
+                          {Array.isArray(cuenta.pagos_parciales) && cuenta.pagos_parciales.length > 0 && (
+                            <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
+                              {cuenta.pagos_parciales.length} abono{cuenta.pagos_parciales.length > 1 ? 's' : ''}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-6 py-4 text-slate-600 font-medium">
                         {cuenta.categoria || '-'}
                       </td>
                       <td className={`px-6 py-4 font-bold ${isVencida ? 'text-red-700' : 'text-text-main'}`}>
-                        {formatCurrency(cuenta.monto_total)}
-                        {cuenta.monto_usd && (
-                          <p className="text-[10px] font-mono font-semibold text-purple-700 mt-0.5">
-                            Ref: ${Number(cuenta.monto_usd).toLocaleString('en-US', { minimumFractionDigits: 2 })} USD
-                          </p>
+                        {(cuenta.moneda || 'MXN').toUpperCase() === 'USD' && Number(cuenta.monto_usd || 0) > 0 ? (() => {
+                          const totalUsd = Number(cuenta.monto_usd);
+                          const pagUsd = Number(cuenta.monto_pagado_usd || 0);
+                          const saldoUsd = Math.max(0, Number((totalUsd - pagUsd).toFixed(2)));
+                          const pct = totalUsd > 0 ? Math.min(100, Math.round((pagUsd / totalUsd) * 100)) : 0;
+                          return (
+                            <div className="space-y-1 min-w-[140px]">
+                              <div className="flex items-center gap-1.5">
+                                <span>${totalUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD</span>
+                              </div>
+                              <p className="text-[10px] font-normal text-slate-400">
+                                ≈ {formatCurrency(cuenta.monto_total)} MXN
+                              </p>
+                              {pagUsd > 0 && (
+                                <div className="space-y-0.5">
+                                  <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                    <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${pct}%` }} />
+                                  </div>
+                                  <p className="text-[11px] font-semibold text-emerald-700">
+                                    Abonado: ${pagUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })} ({pct}%)
+                                  </p>
+                                  {saldoUsd > 0.05 && (
+                                    <p className="text-[11px] font-bold text-amber-700">
+                                      Resta: ${saldoUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })() : (
+                          <>
+                            {formatCurrency(cuenta.monto_total)}
+                            {cuenta.monto_usd && (
+                              <p className="text-[10px] font-mono font-semibold text-purple-700 mt-0.5">
+                                Ref: ${Number(cuenta.monto_usd).toLocaleString('en-US', { minimumFractionDigits: 2 })} USD
+                              </p>
+                            )}
+                            {(cuenta.monto_pagado || 0) > 0 && (
+                              <p className="text-xs font-medium text-emerald-600 mt-0.5">
+                                Abonado: {formatCurrency(cuenta.monto_pagado)}
+                              </p>
+                            )}
+                          </>
                         )}
-                        {(cuenta.monto_pagado || 0) > 0 && <p className="text-xs font-medium text-emerald-600 mt-0.5">Pagado: {formatCurrency(cuenta.monto_pagado)}</p>}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 w-fit ${statusMap[currentStatus]?.color}`}>
@@ -559,6 +752,16 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                       </td>
                       <td className="px-6 py-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
+                          {(cuenta.es_monto_variable || cuenta.proveedor?.es_consultor) && cuenta.estatus !== 'CANCELADA' && (
+                            <button
+                              type="button"
+                              onClick={(e) => openHorasModal(cuenta, e)}
+                              title="Ajustar horas trabajadas y total del mes"
+                              className="p-2 rounded-lg text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition-colors cursor-pointer"
+                            >
+                              <SlidersHorizontal className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => openRecurrenciaModal(cuenta, e)}
@@ -727,17 +930,22 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                     <button 
                       type="button"
                       onClick={() => {
+                        const isUsd = (printData.moneda || 'MXN').toUpperCase() === 'USD' && Number(printData.monto_usd || 0) > 0;
+                        const saldo = isUsd
+                          ? Math.max(0, Number((Number(printData.monto_usd) - Number(printData.monto_pagado_usd || 0)).toFixed(2)))
+                          : Math.max(0, Number((printData.monto_total - (printData.monto_pagado || 0)).toFixed(2)));
                         setPagoFormData({
-                          monto: (printData.monto_total - (printData.monto_pagado || 0)).toString(),
+                          monto: saldo.toString(),
+                          tipo_cambio: printData.tipo_cambio_ref ? String(printData.tipo_cambio_ref) : '20.00',
                           fecha: new Date().toISOString().split('T')[0],
-                          metodo_pago: 'Transferencia',
+                          metodo_pago: printData.medio_pago_habitual || (isUsd ? 'Zelle' : 'Transferencia'),
                           referencia: ''
                         });
                         setIsPagoModalOpen(true);
                       }}
                       className="flex items-center gap-2 px-3 py-1.5 text-sm font-semibold text-emerald-700 bg-emerald-100 hover:bg-emerald-200 rounded-lg transition-colors"
                     >
-                      <DollarSign className="w-4 h-4" /> Registrar Pago
+                      <DollarSign className="w-4 h-4" /> Registrar Abono / Pago
                     </button>
                   )}
                   {editingId && (
@@ -767,30 +975,46 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                 e.preventDefault();
                 setIsLoading(true);
                 
+                const isUsd = formData.moneda === 'USD';
+                const parsedAmount = parseFloat(formData.monto_total) || 0;
+                const parsedFx = parseFloat(formData.tipo_cambio_ref) || 20;
+                const parsedHoras = formData.horas_trabajadas ? parseFloat(formData.horas_trabajadas) : null;
+                const parsedTarifa = formData.tarifa_hora ? parseFloat(formData.tarifa_hora) : null;
+
                 let res;
                 if (editingId) {
                   res = await updateCuentaPorPagar(editingId, {
                     proveedor_id: formData.proveedor_id,
-                    monto_total: parseFloat(formData.monto_total),
+                    monto_total: parsedAmount,
                     fecha_vencimiento: formData.fecha_vencimiento,
                     descripcion: formData.descripcion,
                     categoria: formData.categoria,
                     proyecto_id: formData.proyecto_id || undefined,
                     moneda: formData.moneda,
-                    monto_usd: formData.monto_usd ? parseFloat(formData.monto_usd) : null,
+                    monto_usd: isUsd ? parsedAmount : (formData.monto_usd ? parseFloat(formData.monto_usd) : null),
+                    tipo_cambio_ref: isUsd ? parsedFx : null,
                     medio_pago_habitual: formData.medio_pago_habitual || undefined,
+                    es_monto_variable: formData.es_monto_variable,
+                    horas_trabajadas: parsedHoras,
+                    tarifa_hora: parsedTarifa,
+                    periodo_mes: formData.periodo_mes || null,
                   });
                 } else {
                   res = await createCuentaPorPagar({
                     proveedor_id: formData.proveedor_id,
-                    monto_total: parseFloat(formData.monto_total),
+                    monto_total: parsedAmount,
                     fecha_vencimiento: formData.fecha_vencimiento,
                     descripcion: formData.descripcion,
                     categoria: formData.categoria,
                     proyecto_id: formData.proyecto_id || undefined,
                     moneda: formData.moneda,
-                    monto_usd: formData.monto_usd ? parseFloat(formData.monto_usd) : null,
+                    monto_usd: isUsd ? parsedAmount : (formData.monto_usd ? parseFloat(formData.monto_usd) : null),
+                    tipo_cambio_ref: isUsd ? parsedFx : null,
                     medio_pago_habitual: formData.medio_pago_habitual || undefined,
+                    es_monto_variable: formData.es_monto_variable,
+                    horas_trabajadas: parsedHoras,
+                    tarifa_hora: parsedTarifa,
+                    periodo_mes: formData.periodo_mes || null,
                     es_recurrente: formData.es_recurrente,
                     recurrencia_frecuencia: formData.recurrencia_frecuencia,
                     recurrencia_dia_mes: formData.recurrencia_dia_mes,
@@ -804,6 +1028,7 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                   setIsModalOpen(false);
                   setFormData(emptyCxpForm);
                   setEditingId(null);
+                  showNotification(editingId ? 'Cuenta por pagar actualizada.' : 'Cuenta por pagar registrada.', 'success');
                 } else {
                   showNotification(res.error || 'Error al guardar', 'error');
                 }
@@ -852,17 +1077,37 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                             </div>
                           </div>
                           <div className="max-h-48 overflow-y-auto p-1.5">
-                            {proveedores.filter(p => p.nombre.toLowerCase().includes(searchProv.toLowerCase()) || (p.empresa && p.empresa.toLowerCase().includes(searchProv.toLowerCase()))).map(p => (
+                            {proveedores.filter(p => p.nombre.toLowerCase().includes(searchProv.toLowerCase()) || (p.empresa && p.empresa.toLowerCase().includes(searchProv.toLowerCase())) || (p.alias_pago && p.alias_pago.toLowerCase().includes(searchProv.toLowerCase()))).map(p => (
                               <div 
                                 key={p.id} 
-                                className="px-3 py-2 text-sm hover:bg-primary/5 hover:text-primary cursor-pointer rounded-lg font-medium text-slate-700"
+                                className="px-3 py-2 text-sm hover:bg-primary/5 hover:text-primary cursor-pointer rounded-lg font-medium text-slate-700 flex items-center justify-between gap-2"
                                 onClick={() => { 
-                                  setFormData({...formData, proveedor_id: p.id}); 
+                                  setFormData({
+                                    ...formData,
+                                    proveedor_id: p.id,
+                                    ...(p.es_consultor && !editingId
+                                      ? {
+                                          moneda: p.moneda_default || 'USD',
+                                          es_monto_variable: true,
+                                          tarifa_hora: p.tarifa_hora_default ? String(p.tarifa_hora_default) : formData.tarifa_hora,
+                                          medio_pago_habitual: p.medio_pago_default || 'Zelle / ACH',
+                                          categoria: formData.categoria || 'Honorarios y Desarrollo',
+                                          descripcion: formData.descripcion || `Honorarios ${p.nombre} · ${formData.periodo_mes || currentMonthStr}`,
+                                        }
+                                      : {}),
+                                  }); 
                                   setShowProvDropdown(false); 
                                   setSearchProv(''); 
                                 }}
                               >
-                                {p.nombre} {p.empresa && <span className="text-slate-400 font-normal ml-1">({p.empresa})</span>}
+                                <span>
+                                  {p.nombre} {p.empresa && <span className="text-slate-400 font-normal ml-1">({p.empresa})</span>}
+                                </span>
+                                {p.es_consultor && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                                    Consultor {p.moneda_default || 'USD'}
+                                  </span>
+                                )}
                               </div>
                             ))}
                             {proveedores.filter(p => p.nombre.toLowerCase().includes(searchProv.toLowerCase()) || (p.empresa && p.empresa.toLowerCase().includes(searchProv.toLowerCase()))).length === 0 && (
@@ -960,9 +1205,156 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                   </select>
                 </div>
                 
-                <div className="grid grid-cols-2 gap-4">
+                {/* Moneda, Medio de Pago y Modalidad Variable (Consultor por Horas) */}
+                <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3.5 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Moneda *</label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(['MXN', 'USD'] as const).map((cur) => (
+                          <button
+                            key={cur}
+                            type="button"
+                            onClick={() => setFormData({ ...formData, moneda: cur })}
+                            className={`py-1.5 rounded-lg text-xs font-extrabold border transition-colors ${
+                              formData.moneda === cur
+                                ? cur === 'USD'
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-[#00015c] text-white border-[#00015c]'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {cur}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Medio de Pago</label>
+                      <select
+                        value={formData.medio_pago_habitual}
+                        onChange={(e) => setFormData({ ...formData, medio_pago_habitual: e.target.value })}
+                        className="w-full px-2.5 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white outline-none focus:border-primary"
+                      >
+                        <option value="">Seleccionar...</option>
+                        <option value="Zelle">Zelle (USD)</option>
+                        <option value="Transferencia ACH">Transferencia ACH (USD)</option>
+                        <option value="Zelle / Transferencia ACH">Zelle / ACH (USD)</option>
+                        <option value="Transferencia SPEI">Transferencia SPEI (MXN)</option>
+                        <option value="Tarjeta Mercado Pago">Tarjeta Mercado Pago</option>
+                        <option value="PayPal">PayPal</option>
+                        <option value="Wire / Internacional">Wire Internacional</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Mes de Servicio</label>
+                      <input
+                        type="month"
+                        value={formData.periodo_mes}
+                        onChange={(e) => setFormData({ ...formData, periodo_mes: e.target.value })}
+                        className="w-full px-2.5 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white outline-none focus:border-primary"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Switch Consultor / Pago Variable por Horas */}
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-emerald-200/70">
+                    <div>
+                      <div className="text-xs font-extrabold text-emerald-900 flex items-center gap-1.5">
+                        <Users className="w-3.5 h-3.5 text-emerald-600" />
+                        Consultor Mensual Variable (por horas · abonos parciales)
+                      </div>
+                      <p className="text-[10px] text-slate-600">
+                        Ideal para Joel, Adonis, Deproinf: calcula horas × tarifa y abona en varios Zelle/ACH.
+                      </p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={formData.es_monto_variable}
+                        onChange={(e) => setFormData({ ...formData, es_monto_variable: e.target.checked })}
+                        className="sr-only peer"
+                      />
+                      <div className="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-emerald-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                    </label>
+                  </div>
+
+                  {formData.es_monto_variable && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Horas del mes</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0"
+                          value={formData.horas_trabajadas}
+                          onChange={(e) => {
+                            const h = e.target.value;
+                            const hNum = parseFloat(h);
+                            const tNum = parseFloat(formData.tarifa_hora);
+                            setFormData({
+                              ...formData,
+                              horas_trabajadas: h,
+                              ...(!isNaN(hNum) && !isNaN(tNum) && hNum > 0 && tNum > 0
+                                ? { monto_total: (hNum * tNum).toFixed(2) }
+                                : {}),
+                            });
+                          }}
+                          placeholder="Ej. 125"
+                          className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-200 rounded-lg bg-white outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                          Tarifa / hora ({formData.moneda})
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={formData.tarifa_hora}
+                          onChange={(e) => {
+                            const t = e.target.value;
+                            const hNum = parseFloat(formData.horas_trabajadas);
+                            const tNum = parseFloat(t);
+                            setFormData({
+                              ...formData,
+                              tarifa_hora: t,
+                              ...(!isNaN(hNum) && !isNaN(tNum) && hNum > 0 && tNum > 0
+                                ? { monto_total: (hNum * tNum).toFixed(2) }
+                                : {}),
+                            });
+                          }}
+                          placeholder="Ej. 40"
+                          className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-200 rounded-lg bg-white outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      {formData.moneda === 'USD' && (
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                            T.C. Referencia (MXN)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="1"
+                            value={formData.tipo_cambio_ref}
+                            onChange={(e) => setFormData({ ...formData, tipo_cambio_ref: e.target.value })}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono font-bold border border-slate-200 rounded-lg bg-white outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className={`grid gap-4 ${formData.moneda === 'USD' && !formData.es_monto_variable ? 'grid-cols-3' : 'grid-cols-2'}`}>
                   <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Monto Total *</label>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">
+                      Monto Total ({formData.moneda}) *
+                    </label>
                     <div className="relative">
                       <DollarSign className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input 
@@ -972,11 +1364,29 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                         min="0"
                         value={formData.monto_total}
                         onChange={e => setFormData({...formData, monto_total: e.target.value})}
-                        className="w-full pl-9 pr-4 py-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-medium"
-                        placeholder="0.00"
+                        className="w-full pl-9 pr-4 py-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-bold"
+                        placeholder={formData.moneda === 'USD' ? '5000.00' : '0.00'}
                       />
                     </div>
+                    {formData.moneda === 'USD' && Number(formData.monto_total) > 0 && (
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Equiv. aprox: ${(Number(formData.monto_total) * (parseFloat(formData.tipo_cambio_ref) || 20)).toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN
+                      </p>
+                    )}
                   </div>
+                  {formData.moneda === 'USD' && !formData.es_monto_variable && (
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">T.C. Ref (MXN)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        value={formData.tipo_cambio_ref}
+                        onChange={(e) => setFormData({ ...formData, tipo_cambio_ref: e.target.value })}
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-xl font-mono font-bold text-sm"
+                      />
+                    </div>
+                  )}
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Vencimiento</label>
                     <div className="relative">
@@ -990,6 +1400,55 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                     </div>
                   </div>
                 </div>
+
+                {/* Historial de Abonos / Pagos Parciales (cuando se edita una CXP con pagos) */}
+                {editingId && printData && Array.isArray(printData.pagos_parciales) && printData.pagos_parciales.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                        <Receipt className="w-3.5 h-3.5 text-emerald-600" />
+                        Historial de Abonos Conciliados ({printData.pagos_parciales.length})
+                      </span>
+                      {(printData.moneda || 'MXN').toUpperCase() === 'USD' && Number(printData.monto_usd || 0) > 0 && (
+                        <span className="text-[11px] font-bold text-emerald-700">
+                          ${Number(printData.monto_pagado_usd || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} / ${Number(printData.monto_usd).toLocaleString('en-US', { minimumFractionDigits: 2 })} USD
+                        </span>
+                      )}
+                    </div>
+                    <div className="divide-y divide-slate-200/70 max-h-36 overflow-y-auto">
+                      {printData.pagos_parciales.map((p: any, i: number) => (
+                        <div key={p.id || i} className="py-1.5 flex items-center justify-between gap-2 text-xs">
+                          <div>
+                            <span className="font-semibold text-slate-800">
+                              {new Date(p.fecha).toLocaleDateString('es-MX')} · {p.fuente_pago || p.metodo_pago || 'Transferencia'}
+                            </span>
+                            {p.referencia && (
+                              <span className="block text-[10px] font-mono text-slate-500 truncate max-w-[260px]">
+                                {p.referencia}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            {p.monto_usd ? (
+                              <>
+                                <span className="font-bold text-emerald-700 block">
+                                  ${Number(p.monto_usd).toLocaleString('en-US', { minimumFractionDigits: 2 })} USD
+                                </span>
+                                <span className="text-[10px] text-slate-500">
+                                  ${Number(p.monto).toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN{p.tipo_cambio ? ` @ ${p.tipo_cambio}` : ''}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="font-bold text-emerald-700">
+                                ${Number(p.monto).toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Switch rápido de Recurrencia al crear una nueva CXP */}
                 {!editingId && (
@@ -1067,7 +1526,7 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                   </button>
                   <button 
                     type="submit" 
-                    disabled={isLoading || !formData.proveedor_id || !formData.monto_total || !formData.descripcion || (printData && printData.estatus !== 'PENDIENTE' && printData.estatus !== 'VENCIDA')}
+                    disabled={isLoading || !formData.proveedor_id || !formData.monto_total || !formData.descripcion || (printData && (printData.estatus === 'PAGADA' || printData.estatus === 'CANCELADA'))}
                     className="flex-1 px-4 py-2 text-white bg-primary hover:bg-primary-light rounded-xl font-bold transition-colors shadow-lg shadow-primary/30 disabled:opacity-70 flex items-center justify-center gap-2"
                   >
                     {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : (editingId ? 'Guardar Cambios' : 'Registrar Cuenta')}
@@ -1079,16 +1538,30 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
         </div>
       )}
 
-      {/* Modal Registrar Pago */}
-      {isPagoModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] flex items-center justify-center animate-in fade-in print:hidden">
+      {/* Modal Registrar Pago / Abono (MXN o USD con T.C.) */}
+      {isPagoModalOpen && printData && (() => {
+        const isUsdPago = (printData.moneda || 'MXN').toUpperCase() === 'USD' && Number(printData.monto_usd || 0) > 0;
+        const saldoPend = isUsdPago
+          ? Math.max(0, Number((Number(printData.monto_usd) - Number(printData.monto_pagado_usd || 0)).toFixed(2)))
+          : Math.max(0, Number((printData.monto_total - (printData.monto_pagado || 0)).toFixed(2)));
+        const montoNum = parseFloat(pagoFormData.monto) || 0;
+        const fxNum = parseFloat(pagoFormData.tipo_cambio) || 20;
+        const previewMxn = isUsdPago ? montoNum * fxNum : montoNum;
+
+        return (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4 animate-in fade-in print:hidden">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
             <div className="p-6 border-b border-slate-100 bg-slate-50/50">
               <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
                 <DollarSign className="w-5 h-5 text-emerald-600" />
-                Registrar Pago (Egreso)
+                Registrar Abono / Pago ({isUsdPago ? 'USD' : 'MXN'})
               </h2>
-              <p className="text-sm text-slate-500 mt-1">Monto pendiente: <strong className="text-slate-800">{formatCurrency(printData.monto_total - (printData.monto_pagado || 0))}</strong></p>
+              <p className="text-sm text-slate-500 mt-1">
+                Saldo pendiente:{' '}
+                <strong className="text-slate-800">
+                  ${saldoPend.toLocaleString('en-US', { minimumFractionDigits: 2 })} {isUsdPago ? 'USD' : 'MXN'}
+                </strong>
+              </p>
             </div>
             
             <form onSubmit={async (e) => {
@@ -1096,9 +1569,13 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
               setIsLoading(true);
               
               const res = await registrarPagoParcialCxP(editingId!, {
-                monto: parseFloat(pagoFormData.monto),
+                monto: isUsdPago ? Number((montoNum * fxNum).toFixed(2)) : montoNum,
+                monto_usd: isUsdPago ? montoNum : null,
+                tipo_cambio: isUsdPago ? fxNum : null,
+                moneda: isUsdPago ? 'USD' : 'MXN',
                 fecha: new Date(`${pagoFormData.fecha}T12:00:00`),
                 metodo_pago: pagoFormData.metodo_pago,
+                fuente_pago: pagoFormData.metodo_pago,
                 referencia: pagoFormData.referencia
               });
               
@@ -1107,7 +1584,7 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                 setIsPagoModalOpen(false);
                 setIsModalOpen(false);
                 setEditingId(null);
-                showNotification('Pago registrado con éxito. Egreso creado en módulo contable.', 'success');
+                showNotification('Abono registrado con éxito. Egreso creado en módulo contable.', 'success');
               } else {
                 showNotification(res.error || 'Error al registrar pago', 'error');
               }
@@ -1115,7 +1592,9 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
               
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Monto a Pagar *</label>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    Monto a Abonar ({isUsdPago ? 'USD' : 'MXN'}) *
+                  </label>
                   <div className="relative">
                     <DollarSign className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input 
@@ -1123,10 +1602,9 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                       required
                       step="0.01"
                       min="0.01"
-                      max={printData.monto_total - (printData.monto_pagado || 0)}
                       value={pagoFormData.monto}
                       onChange={e => setPagoFormData({...pagoFormData, monto: e.target.value})}
-                      className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all font-medium"
+                      className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all font-bold"
                     />
                   </div>
                 </div>
@@ -1142,6 +1620,32 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                 </div>
               </div>
 
+              {isUsdPago && (
+                <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 flex items-center justify-between gap-3">
+                  <div className="w-36">
+                    <label className="block text-[10px] font-bold uppercase text-[#00015c] mb-1">Tipo de Cambio (MXN/USD)</label>
+                    <input
+                      type="number"
+                      required
+                      step="0.0001"
+                      min="1"
+                      value={pagoFormData.tipo_cambio}
+                      onChange={e => setPagoFormData({ ...pagoFormData, tipo_cambio: e.target.value })}
+                      className="w-full px-2.5 py-1.5 bg-white border border-blue-200 rounded-lg text-xs font-mono font-bold"
+                    />
+                  </div>
+                  <div className="text-right">
+                    <span className="block text-[10px] font-semibold text-slate-500">Se registra en flujo MXN:</span>
+                    <span className="text-base font-black text-[#0070c0]">
+                      ${previewMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN
+                    </span>
+                    <span className="block text-[10px] font-semibold text-emerald-700">
+                      Resta: ${Math.max(0, saldoPend - montoNum).toLocaleString('en-US', { minimumFractionDigits: 2 })} USD
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Método de Pago *</label>
                 <select 
@@ -1150,21 +1654,24 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                   onChange={e => setPagoFormData({...pagoFormData, metodo_pago: e.target.value})}
                   className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all font-medium bg-white"
                 >
-                  <option value="Transferencia">Transferencia</option>
-                  <option value="Efectivo">Efectivo</option>
+                  <option value="Zelle">Zelle (USD)</option>
+                  <option value="Transferencia ACH">Transferencia ACH (USD)</option>
+                  <option value="Wire Transfer">Wire Transfer</option>
+                  <option value="Transferencia">Transferencia SPEI</option>
+                  <option value="PayPal">PayPal</option>
                   <option value="Tarjeta">Tarjeta</option>
-                  <option value="Cheque">Cheque</option>
+                  <option value="Efectivo">Efectivo</option>
                   <option value="Otro">Otro</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Referencia (Opcional)</label>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Referencia / Confirmación (Opcional)</label>
                 <input 
                   type="text" 
                   value={pagoFormData.referencia}
                   onChange={e => setPagoFormData({...pagoFormData, referencia: e.target.value})}
-                  placeholder="# de transacción o comprobante"
+                  placeholder="Ej. WFCT22TF7DS8 / Folio Zelle o ACH"
                   className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all font-medium text-sm"
                 />
               </div>
@@ -1182,30 +1689,112 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                   disabled={isLoading || !pagoFormData.monto}
                   className="flex-1 px-4 py-2.5 text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl font-bold transition-colors shadow-lg shadow-emerald-600/30 disabled:opacity-70 flex items-center justify-center gap-2"
                 >
-                  {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Confirmar Pago'}
+                  {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Confirmar Abono'}
                 </button>
               </div>
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
-      {/* Proveedor Modal */}
+      {/* Proveedor / Consultor Modal */}
       {isProveedorModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-[60] flex items-center justify-center animate-in fade-in print:hidden">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 animate-in zoom-in-95 duration-200">
-            <h2 className="text-xl font-bold text-slate-800 mb-4">Nuevo Proveedor</h2>
-            <form onSubmit={handleCreateProveedor} className="space-y-4">
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[60] flex items-center justify-center p-4 animate-in fade-in print:hidden">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 animate-in zoom-in-95 duration-200">
+            <h2 className="text-xl font-bold text-slate-800 mb-4 flex items-center gap-2">
+              <Users className="w-5 h-5 text-primary" />
+              Nuevo Proveedor / Consultor
+            </h2>
+            <form onSubmit={handleCreateProveedor} className="space-y-3.5">
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Nombre Comercial / Razón Social *</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Nombre del Consultor o Proveedor *</label>
                 <input 
                   type="text"
                   required
                   value={newProveedorName}
                   onChange={e => setNewProveedorName(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-4 py-2.5 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all text-slate-800 bg-white"
+                  placeholder="Ej. Joel Calzadilla, Adonis, OpenAI..."
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
                 />
               </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Empresa / Razón Social (Opcional)</label>
+                <input 
+                  type="text"
+                  value={newProveedorEmpresa}
+                  onChange={e => setNewProveedorEmpresa(e.target.value)}
+                  placeholder="Ej. Mendi Global Corp, Deproinf..."
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                />
+              </div>
+
+              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newProveedorEsConsultor}
+                  onChange={(e) => setNewProveedorEsConsultor(e.target.checked)}
+                  className="w-4 h-4 rounded accent-emerald-600"
+                />
+                <div>
+                  <span className="text-xs font-extrabold text-emerald-900 block">Es Consultor Mensual Variable (Horas / USD)</span>
+                  <span className="text-[10px] text-emerald-700">Habilita tarifa/hora, alias de pago Zelle/ACH y abonos parciales.</span>
+                </div>
+              </label>
+
+              {newProveedorEsConsultor && (
+                <div className="space-y-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Alias en Zelle / ACH (para auto-detectar en conciliaciones)
+                    </label>
+                    <input
+                      type="text"
+                      value={newProveedorAlias}
+                      onChange={(e) => setNewProveedorAlias(e.target.value)}
+                      placeholder="Ej. Mendi Global Corp, Jonathan Palacios, Joel"
+                      className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs bg-white outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Moneda</label>
+                      <select
+                        value={newProveedorMoneda}
+                        onChange={(e) => setNewProveedorMoneda(e.target.value as 'MXN' | 'USD')}
+                        className="w-full px-2 py-1.5 text-xs font-bold border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option value="USD">USD</option>
+                        <option value="MXN">MXN</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Tarifa / Hr</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={newProveedorTarifa}
+                        onChange={(e) => setNewProveedorTarifa(e.target.value)}
+                        placeholder="40"
+                        className="w-full px-2 py-1.5 text-xs font-bold border border-slate-200 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Medio</label>
+                      <input
+                        type="text"
+                        value={newProveedorMedio}
+                        onChange={(e) => setNewProveedorMedio(e.target.value)}
+                        placeholder="Zelle / ACH"
+                        className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="flex gap-3 pt-2">
                 <button 
                   type="button" 
@@ -1226,6 +1815,170 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
           </div>
         </div>
       )}
+
+      {/* Modal Ajuste Rápido de Horas / Total Mensual del Consultor */}
+      {horasModalCuenta && (() => {
+        const isUsd = (horasModalCuenta.moneda || 'MXN').toUpperCase() === 'USD';
+        const yaPagado = isUsd ? Number(horasModalCuenta.monto_pagado_usd || 0) : Number(horasModalCuenta.monto_pagado || 0);
+        const totalNum = parseFloat(horasForm.monto_total_moneda) || 0;
+        const nuevoSaldo = Math.max(0, Number((totalNum - yaPagado).toFixed(2)));
+
+        return (
+          <div
+            className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[75] flex items-center justify-center p-4 animate-in fade-in print:hidden"
+            onClick={() => setHorasModalCuenta(null)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-6 py-4 bg-gradient-to-r from-emerald-700 to-teal-600 text-white flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-extrabold flex items-center gap-2">
+                    <SlidersHorizontal className="w-4 h-4" />
+                    Ajustar Horas y Total del Mes
+                  </h3>
+                  <p className="text-xs text-emerald-100 mt-0.5">
+                    {horasModalCuenta.folio} · {horasModalCuenta.proveedor?.nombre} ({isUsd ? 'USD' : 'MXN'})
+                  </p>
+                </div>
+                <button type="button" onClick={() => setHorasModalCuenta(null)} className="p-1.5 rounded-lg hover:bg-white/15">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setIsLoading(true);
+                  const res = await ajustarHorasConsultorCxp(horasModalCuenta.id, {
+                    horas_trabajadas: horasForm.horas_trabajadas ? parseFloat(horasForm.horas_trabajadas) : null,
+                    tarifa_hora: horasForm.tarifa_hora ? parseFloat(horasForm.tarifa_hora) : null,
+                    monto_total_moneda: parseFloat(horasForm.monto_total_moneda) || 0,
+                    tipo_cambio_ref: isUsd ? parseFloat(horasForm.tipo_cambio_ref) || 20 : null,
+                    periodo_mes: horasForm.periodo_mes || null,
+                  });
+                  setIsLoading(false);
+                  if (res.success) {
+                    setHorasModalCuenta(null);
+                    showNotification('Horas y saldo del mes actualizados correctamente.', 'success');
+                  } else {
+                    showNotification(res.error || 'Error al ajustar horas', 'error');
+                  }
+                }}
+                className="p-6 space-y-4"
+              >
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Horas Trabajadas</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      value={horasForm.horas_trabajadas}
+                      onChange={(e) => {
+                        const h = e.target.value;
+                        const hN = parseFloat(h);
+                        const tN = parseFloat(horasForm.tarifa_hora);
+                        setHorasForm({
+                          ...horasForm,
+                          horas_trabajadas: h,
+                          ...(!isNaN(hN) && !isNaN(tN) && hN > 0 && tN > 0
+                            ? { monto_total_moneda: (hN * tN).toFixed(2) }
+                            : {}),
+                        });
+                      }}
+                      placeholder="Ej. 125"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Tarifa / Hr ({isUsd ? 'USD' : 'MXN'})</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={horasForm.tarifa_hora}
+                      onChange={(e) => {
+                        const t = e.target.value;
+                        const hN = parseFloat(horasForm.horas_trabajadas);
+                        const tN = parseFloat(t);
+                        setHorasForm({
+                          ...horasForm,
+                          tarifa_hora: t,
+                          ...(!isNaN(hN) && !isNaN(tN) && hN > 0 && tN > 0
+                            ? { monto_total_moneda: (hN * tN).toFixed(2) }
+                            : {}),
+                        });
+                      }}
+                      placeholder="Ej. 40"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Total del Mes ({isUsd ? 'USD' : 'MXN'}) *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      step="0.01"
+                      min={yaPagado || 0.01}
+                      value={horasForm.monto_total_moneda}
+                      onChange={(e) => setHorasForm({ ...horasForm, monto_total_moneda: e.target.value })}
+                      className="w-full px-3 py-2 border border-emerald-300 rounded-xl text-sm font-extrabold text-emerald-900 bg-emerald-50/40"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Mes</label>
+                    <input
+                      type="month"
+                      value={horasForm.periodo_mes}
+                      onChange={(e) => setHorasForm({ ...horasForm, periodo_mes: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Abonos ya conciliados:</span>
+                    <span className="font-bold text-emerald-700">
+                      ${yaPagado.toLocaleString('en-US', { minimumFractionDigits: 2 })} {isUsd ? 'USD' : 'MXN'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between pt-1 border-t border-slate-200">
+                    <span className="font-bold text-slate-700">Nuevo saldo pendiente:</span>
+                    <span className="font-extrabold text-amber-700">
+                      ${nuevoSaldo.toLocaleString('en-US', { minimumFractionDigits: 2 })} {isUsd ? 'USD' : 'MXN'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setHorasModalCuenta(null)}
+                    className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isLoading || !horasForm.monto_total_moneda}
+                    className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
+                  >
+                    {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Guardar Total del Mes'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal Configurar Recurrencia CXP */}
       {recurrenciaCuenta && (
@@ -1266,6 +2019,7 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                   dia_mes: recurrenciaForm.dia_mes,
                   duracion: recurrenciaForm.duracion,
                   fecha_fin: recurrenciaForm.fecha_fin || null,
+                  es_monto_variable: recurrenciaForm.es_monto_variable,
                   programar_proximo_ahora: recurrenciaForm.programar_proximo_ahora,
                 });
                 setIsLoading(false);
@@ -1376,6 +2130,16 @@ export function CuentasPorPagarClient({ cuentas, proveedores, favoritos, proyect
                       />
                     </div>
                   )}
+
+                  <label className="flex items-center gap-2 text-xs font-semibold text-emerald-900 bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={recurrenciaForm.es_monto_variable}
+                      onChange={(e) => setRecurrenciaForm({ ...recurrenciaForm, es_monto_variable: e.target.checked })}
+                      className="w-4 h-4 rounded accent-emerald-600"
+                    />
+                    <span>Monto Variable por Horas (Consultor: al generar cada mes deja las horas listas para confirmar)</span>
+                  </label>
 
                   <label className="flex items-center gap-2 text-xs font-semibold text-[#00015c] bg-blue-50/70 border border-blue-200 rounded-xl p-3 cursor-pointer">
                     <input

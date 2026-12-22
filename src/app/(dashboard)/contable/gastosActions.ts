@@ -71,6 +71,16 @@ export async function conciliarComprobanteAction(params: {
   crearCxpNueva?: {
     proveedorNombre: string;
     proveedorId?: string;
+    empresaProveedor?: string;
+    aliasPago?: string;
+    esConsultor?: boolean;
+    esMontoVariable?: boolean;
+    esAbonoParcial?: boolean;
+    montoTotalCxpUsd?: number | null;
+    montoTotalCxpMxn?: number | null;
+    horasTrabajadas?: number | null;
+    tarifaHora?: number | null;
+    periodoMes?: string | null;
     descripcion?: string;
     categoria?: string;
     esRecurrente: boolean;
@@ -85,6 +95,7 @@ export async function conciliarComprobanteAction(params: {
     diaMes: number;
     duracion: 'INFINITA' | '3_MESES' | '6_MESES' | '12_MESES' | 'HASTA_FECHA';
     fechaFin?: string | null;
+    esMontoVariable?: boolean;
     generarProximoCicloAhora?: boolean;
   };
 }): Promise<{ success: boolean; message?: string; comprobante?: ComprobanteGastoView; error?: string }> {

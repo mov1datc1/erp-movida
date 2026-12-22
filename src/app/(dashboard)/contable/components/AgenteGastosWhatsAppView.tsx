@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useTransition, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Sparkles,
   Upload,
@@ -30,6 +31,7 @@ import {
   Globe,
   Receipt,
   Repeat,
+  Users,
 } from 'lucide-react';
 import { ComprobanteGastoView, GastosBuzonStore } from '@/types/gastosAgent';
 import {
@@ -47,13 +49,36 @@ import {
   type FrecuenciaRecurrenciaCxp,
 } from '@/lib/fiscal/recurringPayablesUtils';
 
+interface ProveedorOption {
+  id: string;
+  nombre: string;
+  empresa?: string | null;
+  es_consultor?: boolean;
+  alias_pago?: string | null;
+  tarifa_hora_default?: number | null;
+  moneda_default?: string | null;
+  medio_pago_default?: string | null;
+}
+
 interface CuentaPorPagarOption {
   id: string;
   folio: string;
   monto_total: number;
   monto_pagado: number;
+  moneda?: string | null;
+  monto_usd?: number | null;
+  monto_pagado_usd?: number | null;
+  tipo_cambio_ref?: number | null;
+  es_monto_variable?: boolean;
+  horas_trabajadas?: number | null;
+  tarifa_hora?: number | null;
+  periodo_mes?: string | null;
   proveedor?: {
+    id?: string;
     nombre: string;
+    empresa?: string | null;
+    es_consultor?: boolean;
+    alias_pago?: string | null;
   };
   descripcion?: string | null;
 }
@@ -118,6 +143,7 @@ interface ProyectoOption {
 interface Props {
   initialStore: GastosBuzonStore;
   cuentasPorPagar: CuentaPorPagarOption[];
+  proveedores?: ProveedorOption[];
   facturasCobrar?: FacturaCobrarOption[];
   proyectos: ProyectoOption[];
 }
@@ -125,9 +151,11 @@ interface Props {
 export default function AgenteGastosWhatsAppView({
   initialStore,
   cuentasPorPagar,
+  proveedores = [],
   facturasCobrar = [],
   proyectos,
 }: Props) {
+  const router = useRouter();
   const [store, setStore] = useState<GastosBuzonStore>(initialStore);
   const [isPending, startTransition] = useTransition();
 
@@ -160,9 +188,18 @@ export default function AgenteGastosWhatsAppView({
   const [fuentePagoCxc, setFuentePagoCxc] = useState<string>('PayPal');
   const [isReconciling, setIsReconciling] = useState(false);
 
-  // Configuración para crear Nueva CXP / CXP Recurrente desde el buzón
+  // Configuración para crear Nueva CXP / Consultor Variable / Suscripción desde el buzón
+  const [nuevaCxpProveedorId, setNuevaCxpProveedorId] = useState<string>('');
   const [nuevaCxpProveedor, setNuevaCxpProveedor] = useState<string>('');
+  const [nuevaCxpEmpresa, setNuevaCxpEmpresa] = useState<string>('');
+  const [nuevaCxpAliasPago, setNuevaCxpAliasPago] = useState<string>('');
   const [nuevaCxpDesc, setNuevaCxpDesc] = useState<string>('');
+  const [nuevaCxpEsVariable, setNuevaCxpEsVariable] = useState<boolean>(false);
+  const [nuevaCxpEsAbonoParcial, setNuevaCxpEsAbonoParcial] = useState<boolean>(false);
+  const [nuevaCxpTotalMes, setNuevaCxpTotalMes] = useState<string>('');
+  const [nuevaCxpHoras, setNuevaCxpHoras] = useState<string>('');
+  const [nuevaCxpTarifa, setNuevaCxpTarifa] = useState<string>('');
+  const [nuevaCxpPeriodoMes, setNuevaCxpPeriodoMes] = useState<string>(() => new Date().toISOString().slice(0, 7));
   const [nuevaCxpRecurrente, setNuevaCxpRecurrente] = useState<boolean>(true);
   const [nuevaCxpFrecuencia, setNuevaCxpFrecuencia] = useState<FrecuenciaRecurrenciaCxp>('MENSUAL');
   const [nuevaCxpDiaMes, setNuevaCxpDiaMes] = useState<number>(15);
@@ -355,16 +392,48 @@ export default function AgenteGastosWhatsAppView({
       recSuggestion?.diaMes ||
       (comp.fecha && /^\d{4}-\d{2}-\d{2}/.test(comp.fecha) ? Number(comp.fecha.slice(8, 10)) : new Date().getDate());
 
-    setNuevaCxpProveedor(comp.proveedor_nombre || recSuggestion?.proveedorSugerido || comp.destinatario || '');
-    setNuevaCxpDesc(comp.resumen_ejecutivo || `Pago a ${comp.destinatario}`);
+    const compSearchText = [comp.proveedor_nombre, comp.destinatario, comp.nota_whatsapp, comp.resumen_ejecutivo]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+
+    const looksLikeConsultantTransfer =
+      (comp.moneda || 'MXN').toUpperCase() === 'USD' &&
+      /(zelle|ach|wire)/i.test(`${comp.medio_pago || ''} ${comp.banco || ''}`);
+
+    // Intentar encontrar un proveedor/consultor existente por nombre, empresa o alias_pago
+    const matchedProv = proveedores.find((p) => {
+      const tokens = [p.nombre, p.empresa, ...(p.alias_pago || '').split(',')]
+        .map((s) => (s || '').trim().toLowerCase())
+        .filter((s) => s.length >= 4);
+      return tokens.some((tok) => compSearchText.includes(tok));
+    });
+
+    setNuevaCxpProveedorId(matchedProv?.id || '');
+    setNuevaCxpProveedor(matchedProv?.nombre || comp.proveedor_nombre || recSuggestion?.proveedorSugerido || comp.destinatario || '');
+    setNuevaCxpEmpresa(matchedProv?.empresa || (comp.destinatario && matchedProv && comp.destinatario.toLowerCase() !== matchedProv.nombre.toLowerCase() ? comp.destinatario : ''));
+    setNuevaCxpAliasPago(comp.destinatario || '');
+    setNuevaCxpDesc(
+      looksLikeConsultantTransfer
+        ? `Honorarios ${matchedProv?.nombre || comp.proveedor_nombre || comp.destinatario} · ${(comp.fecha || new Date().toISOString().slice(0, 10)).slice(0, 7)}`
+        : comp.resumen_ejecutivo || `Pago a ${comp.destinatario}`
+    );
+    setNuevaCxpEsVariable(Boolean(matchedProv?.es_consultor || looksLikeConsultantTransfer));
+    setNuevaCxpEsAbonoParcial(false);
+    setNuevaCxpTotalMes(String(comp.monto || ''));
+    setNuevaCxpHoras('');
+    setNuevaCxpTarifa(matchedProv?.tarifa_hora_default ? String(matchedProv.tarifa_hora_default) : '');
+    setNuevaCxpPeriodoMes((comp.fecha || new Date().toISOString().slice(0, 10)).slice(0, 7));
     setNuevaCxpRecurrente(true);
     setNuevaCxpFrecuencia(comp.frecuencia_sugerida || recSuggestion?.frecuencia || 'MENSUAL');
     setNuevaCxpDiaMes(defaultDay);
     setNuevaCxpDuracion('INFINITA');
     setNuevaCxpFechaFin('');
-    setNuevaCxpProgramarProximo(true);
+    setNuevaCxpProgramarProximo(!looksLikeConsultantTransfer);
     setNuevaCxpSugerenciaMotivo(comp.motivo_recurrencia || recSuggestion?.motivo || null);
-    if (recSuggestion?.categoriaSugerida) {
+    if (looksLikeConsultantTransfer) {
+      setSelectedCategoria('Honorarios y Desarrollo');
+    } else if (recSuggestion?.categoriaSugerida) {
       setSelectedCategoria(recSuggestion.categoriaSugerida);
     }
 
@@ -372,23 +441,39 @@ export default function AgenteGastosWhatsAppView({
       setSelectedCxpId(cuentasPorPagar[0]?.id || '');
       setConciliarModo('CXC');
     } else {
-      // Intentar pre-seleccionar una CXP si el nombre de proveedor o monto coincide
+      // Auto-match inteligente por alias_pago, nombre/empresa de consultor/proveedor, o saldo USD/MXN exacto
       const matchingCxp = cuentasPorPagar.find((cxp) => {
-        const pendiente = cxp.monto_total - cxp.monto_pagado;
-        const coincideMonto = Math.abs(pendiente - comp.monto) < 1;
-        const provToken = (comp.proveedor_nombre || comp.destinatario || '').toLowerCase().split(/\s+/)[0];
-        const coincideProv =
-          provToken.length >= 4 &&
-          cxp.proveedor?.nombre?.toLowerCase().includes(provToken);
-        return coincideMonto || coincideProv;
+        const isUsdCxp = (cxp.moneda || 'MXN').toUpperCase() === 'USD' && Number(cxp.monto_usd || 0) > 0;
+        const pendienteUsd = isUsdCxp ? Math.max(0, Number(cxp.monto_usd || 0) - Number(cxp.monto_pagado_usd || 0)) : 0;
+        const pendienteMxn = Math.max(0, cxp.monto_total - cxp.monto_pagado);
+
+        const coincideMonto = isUsdCxp
+          ? (comp.moneda || '').toUpperCase() === 'USD' && Math.abs(pendienteUsd - comp.monto) < 1
+          : Math.abs(pendienteMxn - comp.monto) < 1;
+
+        const cxpTokens = [
+          cxp.proveedor?.nombre,
+          cxp.proveedor?.empresa,
+          ...(cxp.proveedor?.alias_pago || '').split(','),
+        ]
+          .map((s) => (s || '').trim().toLowerCase())
+          .filter((s) => s.length >= 4);
+
+        const coincideProv = cxpTokens.some((tok) => {
+          const firstWord = tok.split(/\s+/).find((w) => w.length >= 4) || tok;
+          return compSearchText.includes(tok) || (firstWord.length >= 4 && compSearchText.includes(firstWord));
+        });
+
+        return coincideProv || coincideMonto;
       });
 
       if (matchingCxp) {
         setSelectedCxpId(matchingCxp.id);
         setConciliarModo('CXP');
-        setNuevaCxpRecurrente(Boolean(comp.sugerir_cxp_recurrente || recSuggestion?.sugerir));
-      } else if (comp.sugerir_cxp_recurrente || recSuggestion?.sugerir) {
-        // Proponer proactivamente registrarla como Nueva CXP Recurrente
+        setNuevaCxpRecurrente(false);
+        setNuevaCxpEsVariable(Boolean(matchingCxp.es_monto_variable || matchingCxp.proveedor?.es_consultor));
+      } else if (comp.sugerir_cxp_recurrente || recSuggestion?.sugerir || looksLikeConsultantTransfer) {
+        // Proponer proactivamente registrarla como Nueva CXP (Suscripción o Consultor Mensual Variable)
         setSelectedCxpId(cuentasPorPagar[0]?.id || '');
         setConciliarModo('NUEVA_CXP');
         setNuevaCxpRecurrente(true);
@@ -411,8 +496,12 @@ export default function AgenteGastosWhatsAppView({
     if (!selectedComprobante) return;
 
     const selectedFac = facturasCobrar.find((f) => f.id === selectedFacturaId);
+    const selectedCxpObj = cuentasPorPagar.find((c) => c.id === selectedCxpId);
+    const isUsdSelectedCxp =
+      conciliarModo === 'CXP' &&
+      Boolean(selectedCxpObj && (selectedCxpObj.moneda || 'MXN').toUpperCase() === 'USD' && Number(selectedCxpObj.monto_usd || 0) > 0);
     const isForeign = (selectedComprobante.moneda || 'MXN').toUpperCase() !== 'MXN';
-    const needsFx = isForeign || (conciliarModo === 'CXC' && Boolean(selectedFac?.es_usa));
+    const needsFx = isForeign || (conciliarModo === 'CXC' && Boolean(selectedFac?.es_usa)) || isUsdSelectedCxp;
     const parsedRate = parseFloat(tipoCambio);
     if (needsFx && (!Number.isFinite(parsedRate) || parsedRate <= 0)) {
       setStatusMessage({
@@ -432,6 +521,10 @@ export default function AgenteGastosWhatsAppView({
 
     setIsReconciling(true);
     try {
+      const totalMesNum = parseFloat(nuevaCxpTotalMes) || 0;
+      const horasNum = nuevaCxpHoras ? parseFloat(nuevaCxpHoras) : null;
+      const tarifaNum = nuevaCxpTarifa ? parseFloat(nuevaCxpTarifa) : null;
+
       const res = await conciliarComprobanteAction({
         comprobanteId: selectedComprobante.id,
         tipo: conciliarModo === 'CXC' ? 'INGRESO' : conciliarModo === 'CXP' || conciliarModo === 'NUEVA_CXP' ? 'EGRESO' : tipoEditado,
@@ -449,7 +542,18 @@ export default function AgenteGastosWhatsAppView({
         crearCxpNueva:
           conciliarModo === 'NUEVA_CXP'
             ? {
+                proveedorId: nuevaCxpProveedorId || undefined,
                 proveedorNombre: nuevaCxpProveedor.trim() || selectedComprobante.destinatario,
+                empresaProveedor: nuevaCxpEmpresa.trim() || undefined,
+                aliasPago: nuevaCxpAliasPago.trim() || selectedComprobante.destinatario,
+                esConsultor: nuevaCxpEsVariable,
+                esMontoVariable: nuevaCxpEsVariable,
+                esAbonoParcial: nuevaCxpEsAbonoParcial,
+                montoTotalCxpUsd: nuevaCxpEsAbonoParcial && isForeign && totalMesNum > 0 ? totalMesNum : null,
+                montoTotalCxpMxn: nuevaCxpEsAbonoParcial && !isForeign && totalMesNum > 0 ? totalMesNum : null,
+                horasTrabajadas: horasNum,
+                tarifaHora: tarifaNum,
+                periodoMes: nuevaCxpPeriodoMes || null,
                 descripcion: nuevaCxpDesc.trim() || selectedComprobante.resumen_ejecutivo,
                 categoria: selectedCategoria,
                 esRecurrente: nuevaCxpRecurrente,
@@ -467,6 +571,7 @@ export default function AgenteGastosWhatsAppView({
                 diaMes: nuevaCxpDiaMes,
                 duracion: nuevaCxpDuracion,
                 fechaFin: nuevaCxpDuracion === 'HASTA_FECHA' ? nuevaCxpFechaFin || null : null,
+                esMontoVariable: nuevaCxpEsVariable,
                 generarProximoCicloAhora: nuevaCxpProgramarProximo,
               }
             : undefined,
@@ -495,6 +600,8 @@ export default function AgenteGastosWhatsAppView({
           type: 'success',
           text: res.message || 'Comprobante conciliado y registrado en el ERP exitosamente.',
         });
+        // Refrescar inmediatamente saldos de CXP abiertas para poder aplicar abonos consecutivos (Zelle #1, #2, #3...) sin recargar!
+        router.refresh();
       } else {
         alert(res.error || 'Error al conciliar');
       }
@@ -1329,9 +1436,13 @@ export default function AgenteGastosWhatsAppView({
       {/* Modal de Conciliación en 1 Clic */}
       {selectedComprobante && (() => {
         const selectedFac = facturasCobrar.find((f) => f.id === selectedFacturaId);
+        const selectedCxpObj = cuentasPorPagar.find((c) => c.id === selectedCxpId);
+        const isUsdSelectedCxp =
+          conciliarModo === 'CXP' &&
+          Boolean(selectedCxpObj && (selectedCxpObj.moneda || 'MXN').toUpperCase() === 'USD' && Number(selectedCxpObj.monto_usd || 0) > 0);
         const isForeign = (selectedComprobante.moneda || 'MXN').toUpperCase() !== 'MXN';
         const isUsaFactura = conciliarModo === 'CXC' && Boolean(selectedFac?.es_usa);
-        const needsFx = isForeign || isUsaFactura;
+        const needsFx = isForeign || isUsaFactura || isUsdSelectedCxp;
         const parsedRate = parseFloat(tipoCambio);
         const validRate = Number.isFinite(parsedRate) && parsedRate > 0;
         const previewMxn = isForeign && validRate
@@ -1339,7 +1450,7 @@ export default function AgenteGastosWhatsAppView({
           : selectedComprobante.monto;
         const previewUsdRef = isForeign
           ? selectedComprobante.monto
-          : isUsaFactura && validRate
+          : (isUsaFactura || isUsdSelectedCxp) && validRate
             ? Number((selectedComprobante.monto / parsedRate).toFixed(2))
             : null;
 
@@ -1774,7 +1885,7 @@ export default function AgenteGastosWhatsAppView({
                   </label>
                   {cuentasPorPagar.length === 0 ? (
                     <p className="text-xs text-amber-600 bg-amber-50 p-3 rounded-xl">
-                      No hay Cuentas por Pagar pendientes abiertas. Usa &quot;Nueva CXP / Rec.&quot; para crearla aquí mismo.
+                      No hay Cuentas por Pagar pendientes abiertas. Usa &quot;Nueva CXP / Rec.&quot; para abrir la cuenta del consultor o suscripción aquí mismo.
                     </p>
                   ) : (
                     <select
@@ -1783,18 +1894,94 @@ export default function AgenteGastosWhatsAppView({
                       className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none bg-white"
                     >
                       {cuentasPorPagar.map((cxp) => {
-                        const pendiente = cxp.monto_total - cxp.monto_pagado;
+                        const isUsd = (cxp.moneda || 'MXN').toUpperCase() === 'USD' && Number(cxp.monto_usd || 0) > 0;
+                        if (isUsd) {
+                          const totalUsd = Number(cxp.monto_usd || 0);
+                          const pagUsd = Number(cxp.monto_pagado_usd || 0);
+                          const restaUsd = Math.max(0, Number((totalUsd - pagUsd).toFixed(2)));
+                          return (
+                            <option key={cxp.id} value={cxp.id}>
+                              [USD{cxp.es_monto_variable ? ' · Variable' : ''}] {cxp.folio} · {cxp.proveedor?.nombre || 'Consultor'}
+                              {cxp.periodo_mes ? ` (${cxp.periodo_mes})` : ''} — Resta: $
+                              {restaUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD (Abonado: $
+                              {pagUsd.toLocaleString('en-US')} / ${totalUsd.toLocaleString('en-US')} USD)
+                            </option>
+                          );
+                        }
+                        const pendiente = Math.max(0, cxp.monto_total - cxp.monto_pagado);
                         return (
                           <option key={cxp.id} value={cxp.id}>
-                            {cxp.folio} · {cxp.proveedor?.nombre || 'Proveedor'} — Pendiente: $
-                            {pendiente.toLocaleString('en-US', { minimumFractionDigits: 2 })} (Total: $
-                            {cxp.monto_total})
+                            [MXN] {cxp.folio} · {cxp.proveedor?.nombre || 'Proveedor'} — Pendiente: $
+                            {pendiente.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN (Total: $
+                            {cxp.monto_total.toLocaleString('en-US')})
                           </option>
                         );
                       })}
                     </select>
                   )}
                 </div>
+
+                {/* Simulador en vivo de Abono Parcial (USD o MXN) */}
+                {selectedCxpObj && (() => {
+                  const isUsd = (selectedCxpObj.moneda || 'MXN').toUpperCase() === 'USD' && Number(selectedCxpObj.monto_usd || 0) > 0;
+                  const monedaLbl = isUsd ? 'USD' : 'MXN';
+                  const totalDoc = isUsd ? Number(selectedCxpObj.monto_usd || 0) : selectedCxpObj.monto_total;
+                  const pagadoAntes = isUsd ? Number(selectedCxpObj.monto_pagado_usd || 0) : selectedCxpObj.monto_pagado || 0;
+                  const saldoAntes = Math.max(0, Number((totalDoc - pagadoAntes).toFixed(2)));
+                  const abonoEnMoneda = isUsd
+                    ? Number((isForeign ? selectedComprobante.monto : previewUsdRef ?? 0).toFixed(2))
+                    : previewMxn;
+                  const pagadoDespues = Number((pagadoAntes + abonoEnMoneda).toFixed(2));
+                  const saldoDespues = Math.max(0, Number((totalDoc - pagadoDespues).toFixed(2)));
+                  const pctDespues = totalDoc > 0 ? Math.min(100, Math.round((pagadoDespues / totalDoc) * 100)) : 0;
+                  const quedaraLiquidada = saldoDespues <= (isUsd ? 0.05 : 0.5);
+
+                  return (
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-extrabold text-emerald-950 flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5 text-emerald-600" />
+                          Simulador de Abono · {selectedCxpObj.folio}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                          quedaraLiquidada ? 'bg-emerald-600 text-white' : 'bg-blue-100 text-blue-800'
+                        }`}>
+                          {quedaraLiquidada ? 'LIQUIDADA 100%' : `PAGO PARCIAL (${pctDespues}%)`}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-center bg-white rounded-xl p-2 border border-emerald-200/70">
+                        <div>
+                          <span className="block text-[10px] text-slate-500">Saldo Actual</span>
+                          <span className="font-bold text-slate-800">
+                            ${saldoAntes.toLocaleString('en-US', { minimumFractionDigits: 2 })} {monedaLbl}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] text-emerald-600 font-semibold">Este Abono</span>
+                          <span className="font-extrabold text-emerald-700">
+                            -${abonoEnMoneda.toLocaleString('en-US', { minimumFractionDigits: 2 })} {monedaLbl}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] text-amber-700 font-semibold">Saldo Restante</span>
+                          <span className="font-extrabold text-amber-700">
+                            ${saldoDespues.toLocaleString('en-US', { minimumFractionDigits: 2 })} {monedaLbl}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="w-full h-1.5 bg-emerald-200/70 rounded-full overflow-hidden">
+                        <div className="h-full bg-emerald-600 rounded-full transition-all" style={{ width: `${pctDespues}%` }} />
+                      </div>
+                      {selectedCxpObj.horas_trabajadas && (
+                        <p className="text-[10px] text-emerald-800">
+                          Horas registradas: <strong>{selectedCxpObj.horas_trabajadas} hrs</strong>
+                          {selectedCxpObj.tarifa_hora ? ` × $${selectedCxpObj.tarifa_hora}/${monedaLbl}` : ''}
+                          {selectedCxpObj.periodo_mes ? ` · Mes ${selectedCxpObj.periodo_mes}` : ''}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Permitir activar recurrencia directamente sobre esta CXP existente al conciliar */}
                 {cuentasPorPagar.length > 0 && (
@@ -1806,7 +1993,7 @@ export default function AgenteGastosWhatsAppView({
                           Dejar esta CXP como Recurrente (y programar próximo mes)
                         </div>
                         <p className="text-[10px] text-slate-600">
-                          Al marcar esta cuenta como pagada, crea automáticamente el siguiente cobro en Cuentas por Pagar.
+                          Al liquidarse o cada mes, autogenera el siguiente periodo en Cuentas por Pagar.
                         </p>
                       </div>
                       <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -1863,6 +2050,16 @@ export default function AgenteGastosWhatsAppView({
                           </div>
                         </div>
 
+                        <label className="flex items-center gap-2 text-[11px] font-semibold text-emerald-900 bg-emerald-50/70 border border-emerald-200 rounded-lg px-2.5 py-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={nuevaCxpEsVariable}
+                            onChange={(e) => setNuevaCxpEsVariable(e.target.checked)}
+                            className="w-3.5 h-3.5 rounded accent-emerald-600"
+                          />
+                          <span>Monto variable por horas (Consultor: próximo mes se abre con horas por confirmar)</span>
+                        </label>
+
                         <label className="flex items-center gap-2 text-[11px] font-semibold text-[#00015c] bg-white border border-blue-200 rounded-lg px-2.5 py-1.5 cursor-pointer">
                           <input
                             type="checkbox"
@@ -1897,19 +2094,70 @@ export default function AgenteGastosWhatsAppView({
                   </div>
                 )}
 
+                {/* Selector rápido de Consultor / Proveedor ya registrado */}
+                {proveedores.length > 0 && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Asignar a Consultor o Proveedor existente (opcional)
+                    </label>
+                    <select
+                      value={nuevaCxpProveedorId}
+                      onChange={(e) => {
+                        const pid = e.target.value;
+                        setNuevaCxpProveedorId(pid);
+                        const found = proveedores.find((p) => p.id === pid);
+                        if (found) {
+                          setNuevaCxpProveedor(found.nombre);
+                          if (found.empresa) setNuevaCxpEmpresa(found.empresa);
+                          if (found.es_consultor) {
+                            setNuevaCxpEsVariable(true);
+                            setSelectedCategoria('Honorarios y Desarrollo');
+                            if (found.tarifa_hora_default) setNuevaCxpTarifa(String(found.tarifa_hora_default));
+                            setNuevaCxpDesc(`Honorarios ${found.nombre} · ${nuevaCxpPeriodoMes}`);
+                          }
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold bg-white outline-none focus:border-[#0070c0]"
+                    >
+                      <option value="">— Crear nuevo o usar nombre de abajo —</option>
+                      {proveedores.filter((p) => p.es_consultor).length > 0 && (
+                        <optgroup label="Consultores Mensuales (USD / Horas)">
+                          {proveedores.filter((p) => p.es_consultor).map((p) => (
+                            <option key={p.id} value={p.id}>
+                              ★ {p.nombre}{p.empresa ? ` (${p.empresa})` : ''}{p.alias_pago ? ` · Alias: ${p.alias_pago}` : ''}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup label="Otros Proveedores">
+                        {proveedores.filter((p) => !p.es_consultor).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.nombre}{p.empresa ? ` (${p.empresa})` : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Proveedor / Herramienta *
+                      Consultor / Proveedor *
                     </label>
                     <input
                       type="text"
                       value={nuevaCxpProveedor}
-                      onChange={(e) => setNuevaCxpProveedor(e.target.value)}
-                      placeholder="Ej. OpenAI, Claude, OVH, Renta..."
+                      onChange={(e) => {
+                        setNuevaCxpProveedor(e.target.value);
+                        setNuevaCxpProveedorId('');
+                      }}
+                      placeholder="Ej. Joel Calzadilla, Adonis, OpenAI..."
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold bg-white outline-none focus:border-[#0070c0]"
                     />
-                    <p className="text-[10px] text-slate-500 mt-0.5">Si no existe, se crea automáticamente en Proveedores.</p>
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      Alias auto-guardado: <strong className="font-mono">{nuevaCxpAliasPago || selectedComprobante.destinatario}</strong>
+                    </p>
                   </div>
 
                   <div>
@@ -1921,14 +2169,131 @@ export default function AgenteGastosWhatsAppView({
                       onChange={(e) => setSelectedCategoria(e.target.value)}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold bg-white outline-none focus:border-[#0070c0]"
                     >
+                      <option value="Honorarios y Desarrollo">Honorarios y Desarrollo (Consultores)</option>
                       <option value="Suscripciones SaaS e IA">Suscripciones SaaS e IA (ChatGPT, Claude...)</option>
                       <option value="Infraestructura Cloud">Infraestructura y Hosting Cloud (OVH, Vercel...)</option>
-                      <option value="Honorarios y Desarrollo">Honorarios y Desarrollo de Software</option>
                       <option value="Marketing y Ventas">Marketing y Publicidad (Meta/Google Ads)</option>
                       <option value="Renta y Servicios Oficina">Renta, Internet y Servicios Oficina</option>
                       <option value="Gastos Operativos">Gastos Operativos Generales</option>
                     </select>
                   </div>
+                </div>
+
+                {/* Bloque Especial: Abono Parcial de Consultor Variable (ej. $1,000 de $5,000 USD) */}
+                <div className="bg-emerald-50/70 rounded-xl border border-emerald-200 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                        <Users className="w-3.5 h-3.5 text-emerald-600" />
+                        Es abono parcial de Consultor (el total del mes es mayor)
+                      </div>
+                      <p className="text-[10px] text-emerald-800">
+                        Ej: envías ${selectedComprobante.monto.toLocaleString('en-US')} {selectedComprobante.moneda} a cuenta de un total mensual mayor (ej. $5,000 USD) y el resto queda abierto para los siguientes Zelle/ACH.
+                      </p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={nuevaCxpEsAbonoParcial}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setNuevaCxpEsAbonoParcial(checked);
+                          if (checked) {
+                            setNuevaCxpEsVariable(true);
+                            setSelectedCategoria('Honorarios y Desarrollo');
+                            setNuevaCxpProgramarProximo(false);
+                          }
+                        }}
+                        className="sr-only peer"
+                      />
+                      <div className="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-emerald-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                    </label>
+                  </div>
+
+                  {nuevaCxpEsAbonoParcial && (() => {
+                    const totVal = parseFloat(nuevaCxpTotalMes) || 0;
+                    const restaVal = Math.max(0, Number((totVal - selectedComprobante.monto).toFixed(2)));
+                    return (
+                      <div className="space-y-2 pt-2 border-t border-emerald-200/80">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-emerald-900 mb-1">Horas (opc.)</label>
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              value={nuevaCxpHoras}
+                              onChange={(e) => {
+                                const h = e.target.value;
+                                setNuevaCxpHoras(h);
+                                const hN = parseFloat(h);
+                                const tN = parseFloat(nuevaCxpTarifa);
+                                if (!isNaN(hN) && !isNaN(tN) && hN > 0 && tN > 0) {
+                                  setNuevaCxpTotalMes((hN * tN).toFixed(2));
+                                }
+                              }}
+                              placeholder="125"
+                              className="w-full px-2 py-1.5 text-xs font-bold bg-white border border-emerald-200 rounded-lg"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-emerald-900 mb-1">Tarifa/Hr</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={nuevaCxpTarifa}
+                              onChange={(e) => {
+                                const t = e.target.value;
+                                setNuevaCxpTarifa(t);
+                                const hN = parseFloat(nuevaCxpHoras);
+                                const tN = parseFloat(t);
+                                if (!isNaN(hN) && !isNaN(tN) && hN > 0 && tN > 0) {
+                                  setNuevaCxpTotalMes((hN * tN).toFixed(2));
+                                }
+                              }}
+                              placeholder="40"
+                              className="w-full px-2 py-1.5 text-xs font-bold bg-white border border-emerald-200 rounded-lg"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-emerald-900 mb-1">
+                              Total Mes ({selectedComprobante.moneda}) *
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={selectedComprobante.monto}
+                              value={nuevaCxpTotalMes}
+                              onChange={(e) => setNuevaCxpTotalMes(e.target.value)}
+                              placeholder="5000"
+                              className="w-full px-2 py-1.5 text-xs font-extrabold bg-white border border-emerald-400 rounded-lg text-emerald-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-emerald-900 mb-1">Mes</label>
+                            <input
+                              type="month"
+                              value={nuevaCxpPeriodoMes}
+                              onChange={(e) => setNuevaCxpPeriodoMes(e.target.value)}
+                              className="w-full px-2 py-1.5 text-[11px] font-semibold bg-white border border-emerald-200 rounded-lg"
+                            />
+                          </div>
+                        </div>
+
+                        {totVal > selectedComprobante.monto && (
+                          <div className="bg-white rounded-lg px-3 py-2 border border-emerald-200 text-[11px] text-emerald-900 flex items-center justify-between">
+                            <span>
+                              Abono #1: <strong>${selectedComprobante.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })} {selectedComprobante.moneda}</strong>
+                            </span>
+                            <span className="font-extrabold text-amber-700">
+                              Queda pendiente: ${restaVal.toLocaleString('en-US', { minimumFractionDigits: 2 })} {selectedComprobante.moneda}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1940,27 +2305,40 @@ export default function AgenteGastosWhatsAppView({
                       type="text"
                       value={nuevaCxpDesc}
                       onChange={(e) => setNuevaCxpDesc(e.target.value)}
-                      placeholder="Ej. Suscripción mensual ChatGPT Team"
+                      placeholder="Ej. Honorarios Joel Calzadilla · Diciembre 2026"
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white outline-none focus:border-[#0070c0]"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Proyecto Asociado (opcional)
+                      Empresa / Cuenta Receptora (opcional)
                     </label>
-                    <select
-                      value={selectedProyectoId}
-                      onChange={(e) => setSelectedProyectoId(e.target.value)}
+                    <input
+                      type="text"
+                      value={nuevaCxpEmpresa}
+                      onChange={(e) => setNuevaCxpEmpresa(e.target.value)}
+                      placeholder="Ej. Mendi Global Corp, Deproinf..."
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white outline-none focus:border-[#0070c0]"
-                    >
-                      <option value="">Movida General</option>
-                      {proyectos.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.nombre} {p.codigo ? `(${p.codigo})` : ''}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Proyecto Asociado (opcional)
+                  </label>
+                  <select
+                    value={selectedProyectoId}
+                    onChange={(e) => setSelectedProyectoId(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white outline-none focus:border-[#0070c0]"
+                  >
+                    <option value="">Movida General</option>
+                    {proyectos.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.nombre} {p.codigo ? `(${p.codigo})` : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 {/* Switch Cuenta por Pagar Recurrente */}
@@ -1972,7 +2350,7 @@ export default function AgenteGastosWhatsAppView({
                         Registrar como Cuenta por Pagar Recurrente
                       </div>
                       <p className="text-[10px] text-slate-500">
-                        Se autogenerará en Cuentas por Pagar antes de cada vencimiento (puedes apagarla cuando canceles).
+                        Se autogenerará en Cuentas por Pagar cada mes (fijo o variable por horas).
                       </p>
                     </div>
                     <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -2028,6 +2406,16 @@ export default function AgenteGastosWhatsAppView({
                           </select>
                         </div>
                       </div>
+
+                      <label className="flex items-center gap-2 text-[11px] font-semibold text-emerald-900 bg-emerald-50/70 border border-emerald-200 rounded-lg px-2.5 py-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={nuevaCxpEsVariable}
+                          onChange={(e) => setNuevaCxpEsVariable(e.target.checked)}
+                          className="w-3.5 h-3.5 rounded accent-emerald-600"
+                        />
+                        <span>Monto Variable por Horas (Consultor: cada mes te pide confirmar horas)</span>
+                      </label>
 
                       {nuevaCxpDuracion === 'HASTA_FECHA' && (
                         <div>

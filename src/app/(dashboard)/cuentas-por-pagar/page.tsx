@@ -12,13 +12,26 @@ export default async function CuentasPorPagarPage() {
   
   try {
     cuentas = await prisma.cuentaPorPagar.findMany({
-      include: { proveedor: true, proyecto: { select: { id: true, nombre: true, codigo: true } } },
+      include: {
+        proveedor: true,
+        proyecto: { select: { id: true, nombre: true, codigo: true } },
+        pagos_parciales: { orderBy: { fecha: 'desc' } },
+      },
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }]
     });
     
     proveedores = await prisma.proveedor.findMany({
-      select: { id: true, nombre: true, empresa: true },
-      orderBy: { nombre: 'asc' }
+      select: {
+        id: true,
+        nombre: true,
+        empresa: true,
+        es_consultor: true,
+        alias_pago: true,
+        tarifa_hora_default: true,
+        moneda_default: true,
+        medio_pago_default: true,
+      },
+      orderBy: [{ es_consultor: 'desc' }, { nombre: 'asc' }]
     });
 
     favoritos = await prisma.transaccionFrecuente.findMany({

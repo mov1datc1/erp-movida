@@ -32,10 +32,35 @@ export default async function ContablePage() {
       estatus: { in: ['PENDIENTE', 'PAGADA_PARCIALMENTE', 'VENCIDA'] }
     },
     include: {
-      proveedor: { select: { id: true, nombre: true, empresa: true } },
-      pagos_parciales: true
+      proveedor: {
+        select: {
+          id: true,
+          nombre: true,
+          empresa: true,
+          es_consultor: true,
+          alias_pago: true,
+          tarifa_hora_default: true,
+          moneda_default: true,
+          medio_pago_default: true,
+        }
+      },
+      pagos_parciales: { orderBy: { fecha: 'desc' } }
     },
-    orderBy: { fecha_vencimiento: 'asc' }
+    orderBy: [{ updatedAt: 'desc' }, { fecha_vencimiento: 'asc' }]
+  });
+
+  const proveedoresList = await prisma.proveedor.findMany({
+    select: {
+      id: true,
+      nombre: true,
+      empresa: true,
+      es_consultor: true,
+      alias_pago: true,
+      tarifa_hora_default: true,
+      moneda_default: true,
+      medio_pago_default: true,
+    },
+    orderBy: [{ es_consultor: 'desc' }, { nombre: 'asc' }],
   });
 
   // Calculate first day of the current month
@@ -102,6 +127,7 @@ export default async function ContablePage() {
       facturasPendientes={facturasCobrar}
       facturasCobrar={facturasCobrar}
       cuentasPorPagar={cuentasPorPagar}
+      proveedores={proveedoresList}
       oportunidadesMes={oportunidadesMes}
       lineasProducto={lineasProducto}
       proyectos={proyectos}

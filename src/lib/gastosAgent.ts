@@ -506,6 +506,16 @@ export async function conciliarComprobante(params: {
   crearCxpNueva?: {
     proveedorNombre: string;
     proveedorId?: string;
+    empresaProveedor?: string;
+    aliasPago?: string;
+    esConsultor?: boolean;
+    esMontoVariable?: boolean;
+    esAbonoParcial?: boolean;
+    montoTotalCxpUsd?: number | null;
+    montoTotalCxpMxn?: number | null;
+    horasTrabajadas?: number | null;
+    tarifaHora?: number | null;
+    periodoMes?: string | null;
     descripcion?: string;
     categoria?: string;
     esRecurrente: boolean;
@@ -520,6 +530,7 @@ export async function conciliarComprobante(params: {
     diaMes: number;
     duracion: DuracionRecurrenciaCxp;
     fechaFin?: string | null;
+    esMontoVariable?: boolean;
     generarProximoCicloAhora?: boolean;
   };
 }): Promise<{ success: boolean; message: string; comprobante: ComprobanteGastoView }> {
@@ -551,7 +562,19 @@ export async function conciliarComprobante(params: {
     if (!facturaTarget) throw new Error('La factura (Cuenta por Cobrar) seleccionada no existe.');
   }
 
-  const requiresFxRate = isForeignCurrency || Boolean(facturaTarget?.es_usa);
+  let cxpTarget: Awaited<ReturnType<typeof prisma.cuentaPorPagar.findUnique<{ where: { id: string }; include: { proveedor: true } }>>> = null;
+  if (!facturaTarget && params.cuentaPorPagarId) {
+    cxpTarget = await prisma.cuentaPorPagar.findUnique({
+      where: { id: params.cuentaPorPagarId },
+      include: { proveedor: true },
+    });
+    if (!cxpTarget) throw new Error('La cuenta por pagar seleccionada no existe.');
+  }
+
+  const targetCxpIsUsd = Boolean(
+    cxpTarget && (cxpTarget.moneda || 'MXN').toUpperCase() === 'USD' && Number(cxpTarget.monto_usd || 0) > 0
+  );
+  const requiresFxRate = isForeignCurrency || Boolean(facturaTarget?.es_usa) || targetCxpIsUsd;
   const rate = requiresFxRate ? parsedRate : 1;
 
   if (requiresFxRate && (!Number.isFinite(rate) || rate <= 0)) {
@@ -566,8 +589,8 @@ export async function conciliarComprobante(params: {
   if (isForeignCurrency) {
     montoMxn = Number((comp.monto * rate).toFixed(2));
     montoUsdRef = comp.monto;
-  } else if (facturaTarget?.es_usa) {
-    // Pago llegó en MXN para una factura USA en USD: MXN es comp.monto, USD ref = comp.monto / rate
+  } else if (facturaTarget?.es_usa || targetCxpIsUsd) {
+    // Pago llegó en MXN para una factura USA o CXP en USD: MXN es comp.monto, USD ref = comp.monto / rate
     montoMxn = comp.monto;
     montoUsdRef = Number((comp.monto / rate).toFixed(2));
   }
@@ -580,6 +603,7 @@ export async function conciliarComprobante(params: {
   let cuentaPorPagarIdFinal: string | undefined = params.cuentaPorPagarId;
   let cuentaPorPagarFolio: string | undefined;
   let cxpRecurrenteCreada = false;
+  let cxpCustomMessage: string | undefined;
   let nextCycleFolio: string | undefined;
   let nextCycleDueIso: string | undefined;
   let facturaFolio: string | undefined;
@@ -689,32 +713,75 @@ export async function conciliarComprobante(params: {
       })
       .catch(() => null);
   }
-  // 2. Conciliar contra Cuenta por Pagar si se indicó
-  else if (params.cuentaPorPagarId) {
-    const cxp = await prisma.cuentaPorPagar.findUnique({
-      where: { id: params.cuentaPorPagarId },
-      include: { proveedor: true },
-    });
-
-    if (!cxp) throw new Error('La cuenta por pagar seleccionada no existe.');
+  // 2. Conciliar contra Cuenta por Pagar existente (soporta abonos parciales exactos en USD y MXN)
+  else if (cxpTarget) {
+    const cxp = cxpTarget;
 
     cuentaPorPagarFolio = cxp.folio;
     proveedorId = cxp.proveedor_id;
     proveedorNombre = cxp.proveedor?.nombre;
 
-    const nuevoMontoPagado = (cxp.monto_pagado || 0) + montoMxn;
-    const nuevoEstatus = nuevoMontoPagado >= cxp.monto_total ? 'PAGADA' : 'PAGADA_PARCIALMENTE';
+    const isUsdCxp = targetCxpIsUsd;
+    const abonoUsd = isUsdCxp
+      ? Number((isForeignCurrency ? comp.monto : montoUsdRef ?? comp.monto / rate).toFixed(2))
+      : montoUsdRef;
 
-    // Crear PagoParcial
+    const nuevoMontoPagadoMxn = Number(((cxp.monto_pagado || 0) + montoMxn).toFixed(2));
+    const nuevoMontoPagadoUsd = isUsdCxp
+      ? Number(((cxp.monto_pagado_usd || 0) + (abonoUsd || 0)).toFixed(2))
+      : cxp.monto_pagado_usd || 0;
+
+    let nuevoMontoTotalMxn = cxp.monto_total;
+    let nuevoEstatus: 'PAGADA' | 'PAGADA_PARCIALMENTE' = 'PAGADA_PARCIALMENTE';
+
+    if (isUsdCxp && cxp.monto_usd) {
+      const saldoUsdRestante = Math.max(0, Number((cxp.monto_usd - nuevoMontoPagadoUsd).toFixed(2)));
+      nuevoMontoTotalMxn = Number((nuevoMontoPagadoMxn + saldoUsdRestante * rate).toFixed(2));
+      nuevoEstatus = nuevoMontoPagadoUsd >= cxp.monto_usd - 0.05 ? 'PAGADA' : 'PAGADA_PARCIALMENTE';
+      cxpCustomMessage =
+        nuevoEstatus === 'PAGADA'
+          ? `Abono de $${(abonoUsd || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} USD ($${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN) aplicado a ${cxp.folio} (${cxp.proveedor?.nombre}) — ¡LIQUIDADA 100%!`
+          : `Abono de $${(abonoUsd || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} USD ($${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN) aplicado a ${cxp.folio} (${cxp.proveedor?.nombre}) · Saldo pendiente: $${saldoUsdRestante.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD.`;
+    } else {
+      const saldoMxnRestante = Math.max(0, Number((cxp.monto_total - nuevoMontoPagadoMxn).toFixed(2)));
+      nuevoEstatus = nuevoMontoPagadoMxn >= cxp.monto_total - 0.5 ? 'PAGADA' : 'PAGADA_PARCIALMENTE';
+      cxpCustomMessage =
+        nuevoEstatus === 'PAGADA'
+          ? `Pago de $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN aplicado a ${cxp.folio} (${cxp.proveedor?.nombre}) — ¡LIQUIDADA 100%!`
+          : `Abono de $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN aplicado a ${cxp.folio} (${cxp.proveedor?.nombre}) · Saldo pendiente: $${saldoMxnRestante.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`;
+    }
+
+    // Crear PagoParcial con moneda, monto_usd y tipo_cambio exacto del abono
     const pagoParcial = await prisma.pagoParcial.create({
       data: {
         cuenta_por_pagar_id: cxp.id,
         monto: montoMxn,
+        monto_neto: isUsdCxp ? abonoUsd : montoMxn,
+        moneda: isUsdCxp ? 'USD' : 'MXN',
+        monto_usd: abonoUsd,
+        tipo_cambio: isUsdCxp || isForeignCurrency ? rate : null,
+        fuente_pago: comp.medio_pago || 'Transferencia',
         fecha: fechaDate,
         metodo_pago: comp.medio_pago || 'Transferencia',
         referencia: `${comp.referencia || comp.folio}${fxTag}`,
       },
     });
+
+    // Aprender automáticamente el beneficiario Zelle/ACH en alias_pago del proveedor para futuros auto-matches
+    const aliasCandidate = (comp.destinatario || '').trim();
+    if (aliasCandidate.length >= 4 && cxp.proveedor) {
+      const currentAliases = (cxp.proveedor.alias_pago || '').trim();
+      const lowerAll = `${cxp.proveedor.nombre} ${cxp.proveedor.empresa || ''} ${currentAliases}`.toLowerCase();
+      if (!lowerAll.includes(aliasCandidate.toLowerCase())) {
+        const nextAliases = currentAliases ? `${currentAliases}, ${aliasCandidate}` : aliasCandidate;
+        await prisma.proveedor
+          .update({
+            where: { id: cxp.proveedor_id },
+            data: { alias_pago: nextAliases },
+          })
+          .catch(() => null);
+      }
+    }
 
     // Actualizar saldo de la Cuenta por Pagar (y activar recurrencia si el usuario lo solicitó al conciliar)
     const recCfg = params.activarRecurrenciaEnCxp;
@@ -730,7 +797,9 @@ export async function conciliarComprobante(params: {
     await prisma.cuentaPorPagar.update({
       where: { id: cxp.id },
       data: {
-        monto_pagado: nuevoMontoPagado,
+        monto_pagado: nuevoMontoPagadoMxn,
+        monto_pagado_usd: nuevoMontoPagadoUsd,
+        ...(isUsdCxp ? { monto_total: nuevoMontoTotalMxn, tipo_cambio_ref: rate } : {}),
         estatus: nuevoEstatus,
         ...(recCfg
           ? {
@@ -740,6 +809,7 @@ export async function conciliarComprobante(params: {
               recurrencia_dia_mes: recDia,
               recurrencia_duracion: recCfg.duracion || 'INFINITA',
               recurrencia_total_ciclos: ciclosMapExist[recCfg.duracion || 'INFINITA'] ?? null,
+              ...(recCfg.esMontoVariable !== undefined ? { es_monto_variable: recCfg.esMontoVariable } : {}),
               recurrencia_fecha_fin:
                 recCfg.duracion === 'HASTA_FECHA' && recCfg.fechaFin
                   ? new Date(`${recCfg.fechaFin}T23:59:59-06:00`)
@@ -772,13 +842,13 @@ export async function conciliarComprobante(params: {
       const mov = await prisma.movimientoFinanciero.create({
         data: {
           fecha: fechaDate,
-          descripcion: `[Pago ${comp.folio}] ${comp.resumen_ejecutivo}${fxTag} (CXP: ${cxp.folio})`,
+          descripcion: `[Abono ${comp.folio}] ${cxp.proveedor?.nombre || comp.destinatario} · ${comp.medio_pago}${fxTag} (CXP: ${cxp.folio})`,
           monto: montoMxn,
-          monto_usd: montoUsdRef,
+          monto_usd: abonoUsd,
           tipo_flujo: 'OPERATIVO',
           sentido: comp.tipo === 'INGRESO' ? 'INGRESO' : 'EGRESO',
           origen: `${comp.medio_pago} - ${comp.banco || 'Bancos'}`,
-          categoria_egreso: comp.tipo === 'EGRESO' ? (params.categoria || 'Proveedores / Honorarios') : null,
+          categoria_egreso: comp.tipo === 'EGRESO' ? (params.categoria || cxp.categoria || 'Honorarios y Desarrollo') : null,
           categoria_ingreso: comp.tipo === 'INGRESO' ? (params.categoria || 'Ingresos Operativos') : null,
           proyecto_id: params.proyectoId || cxp.proyecto_id || null,
           es_fiscal: esFiscal,
@@ -792,7 +862,7 @@ export async function conciliarComprobante(params: {
       });
     }
   } else if (params.crearCxpNueva) {
-    // 2.5 Crear una NUEVA Cuenta por Pagar (opcionalmente Recurrente / Suscripción) y dejarla PAGADA en este ciclo
+    // 2.5 Crear una NUEVA Cuenta por Pagar (suscripción fija O consultor mensual variable con primer abono parcial!)
     const cfg = params.crearCxpNueva;
     const provClean = (cfg.proveedorNombre || comp.proveedor_nombre || comp.destinatario || 'Proveedor').trim();
 
@@ -811,17 +881,49 @@ export async function conciliarComprobante(params: {
       });
     }
 
+    const aliasAuto = [cfg.aliasPago, comp.destinatario]
+      .filter((v): v is string => Boolean(v && v.trim()))
+      .filter((v, idx, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === idx)
+      .join(', ');
+
     if (!proveedor) {
       proveedor = await prisma.proveedor.create({
         data: {
           nombre: provClean,
-          empresa: provClean,
+          empresa: cfg.empresaProveedor?.trim() || provClean,
           rfc: comp.rfc_emisor || undefined,
-          notas: cfg.esRecurrente
-            ? `Proveedor creado automáticamente desde Buzón Financiero (${comp.folio}) como suscripción/pago recurrente.`
-            : `Proveedor creado desde Buzón Financiero (${comp.folio}).`,
+          es_consultor: Boolean(cfg.esConsultor || cfg.esMontoVariable),
+          alias_pago: aliasAuto || null,
+          tarifa_hora_default: cfg.tarifaHora ?? null,
+          moneda_default: isForeignCurrency ? (comp.moneda || 'USD').toUpperCase() : 'MXN',
+          medio_pago_default: [comp.medio_pago, comp.banco].filter(Boolean).join(' · ') || 'Transferencia',
+          notas: cfg.esMontoVariable
+            ? `Consultor mensual variable creado desde Buzón Financiero (${comp.folio}).`
+            : cfg.esRecurrente
+              ? `Proveedor creado automáticamente desde Buzón Financiero (${comp.folio}) como suscripción/pago recurrente.`
+              : `Proveedor creado desde Buzón Financiero (${comp.folio}).`,
         },
       });
+    } else if (cfg.esConsultor || cfg.esMontoVariable || cfg.aliasPago || cfg.empresaProveedor) {
+      const existingAlias = (proveedor.alias_pago || '').trim();
+      let mergedAlias = existingAlias;
+      for (const token of aliasAuto.split(',').map((s) => s.trim()).filter(Boolean)) {
+        if (!mergedAlias.toLowerCase().includes(token.toLowerCase())) {
+          mergedAlias = mergedAlias ? `${mergedAlias}, ${token}` : token;
+        }
+      }
+      await prisma.proveedor
+        .update({
+          where: { id: proveedor.id },
+          data: {
+            ...(cfg.esConsultor || cfg.esMontoVariable ? { es_consultor: true } : {}),
+            ...(cfg.empresaProveedor?.trim() ? { empresa: cfg.empresaProveedor.trim() } : {}),
+            ...(mergedAlias ? { alias_pago: mergedAlias } : {}),
+            ...(cfg.tarifaHora ? { tarifa_hora_default: cfg.tarifaHora } : {}),
+            ...(isForeignCurrency ? { moneda_default: (comp.moneda || 'USD').toUpperCase() } : {}),
+          },
+        })
+        .catch(() => null);
     }
 
     proveedorId = proveedor.id;
@@ -839,24 +941,61 @@ export async function conciliarComprobante(params: {
     const diaMes = Math.min(31, Math.max(1, Number(cfg.diaMes) || Number(fechaStr.slice(8, 10)) || 15));
     const totalCiclos = ciclosMap[dur] ?? null;
     const cxpFolio = `CXP-${Math.floor(1000 + Math.random() * 9000)}`;
-    const categoriaFinal = cfg.categoria || params.categoria || 'Suscripciones SaaS e IA';
+    const categoriaFinal =
+      cfg.categoria || params.categoria || (cfg.esMontoVariable ? 'Honorarios y Desarrollo' : 'Suscripciones SaaS e IA');
     const descFinal = (cfg.descripcion || comp.resumen_ejecutivo || `Pago a ${provClean}`).trim();
+    const monedaCxp = isForeignCurrency ? (comp.moneda || 'USD').toUpperCase() : 'MXN';
+    const periodoMes = cfg.periodoMes?.trim() || fechaStr.slice(0, 7);
+
+    // Determinar si es pago completo (100%) o primer abono parcial de una deuda mensual mayor (ej. $1,000 de $5,000 USD)
+    let cxpMontoUsdTotal: number | null = montoUsdRef;
+    let cxpMontoPagadoUsd = isForeignCurrency ? comp.monto : 0;
+    let cxpMontoTotalMxn = montoMxn;
+    let cxpEstatus: 'PAGADA' | 'PAGADA_PARCIALMENTE' = 'PAGADA';
+
+    if (cfg.esAbonoParcial) {
+      if (isForeignCurrency) {
+        const totalUsdDeclarado = Number(cfg.montoTotalCxpUsd || 0);
+        if (totalUsdDeclarado > comp.monto + 0.05) {
+          cxpMontoUsdTotal = Number(totalUsdDeclarado.toFixed(2));
+          cxpMontoPagadoUsd = Number(comp.monto.toFixed(2));
+          cxpMontoTotalMxn = Number((totalUsdDeclarado * rate).toFixed(2));
+          cxpEstatus = 'PAGADA_PARCIALMENTE';
+          const saldoPendUsd = Number((totalUsdDeclarado - comp.monto).toFixed(2));
+          cxpCustomMessage = `CXP mensual ${cxpFolio} abierta para ${proveedor.nombre} por $${totalUsdDeclarado.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD · Abono #1 de $${comp.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD aplicado · Saldo pendiente: $${saldoPendUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD.`;
+        }
+      } else {
+        const totalMxnDeclarado = Number(cfg.montoTotalCxpMxn || 0);
+        if (totalMxnDeclarado > montoMxn + 0.5) {
+          cxpMontoTotalMxn = Number(totalMxnDeclarado.toFixed(2));
+          cxpEstatus = 'PAGADA_PARCIALMENTE';
+          const saldoPendMxn = Number((totalMxnDeclarado - montoMxn).toFixed(2));
+          cxpCustomMessage = `CXP mensual ${cxpFolio} abierta para ${proveedor.nombre} por $${totalMxnDeclarado.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN · Abono #1 aplicado · Saldo pendiente: $${saldoPendMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`;
+        }
+      }
+    }
 
     const nuevaCxp = await prisma.cuentaPorPagar.create({
       data: {
         folio: cxpFolio,
         fecha_emision: fechaDate,
         fecha_vencimiento: fechaDate,
-        monto_total: montoMxn,
+        monto_total: cxpMontoTotalMxn,
         monto_pagado: montoMxn,
         descripcion: descFinal,
         categoria: categoriaFinal,
-        estatus: 'PAGADA',
+        estatus: cxpEstatus,
         proveedor_id: proveedor.id,
         proyecto_id: params.proyectoId || null,
-        moneda: isForeignCurrency ? (comp.moneda || 'USD').toUpperCase() : 'MXN',
-        monto_usd: montoUsdRef,
+        moneda: monedaCxp,
+        monto_usd: cxpMontoUsdTotal,
+        monto_pagado_usd: cxpMontoPagadoUsd,
+        tipo_cambio_ref: isForeignCurrency ? rate : null,
         medio_pago_habitual: [comp.medio_pago, comp.banco].filter(Boolean).join(' · ') || 'Transferencia',
+        es_monto_variable: Boolean(cfg.esMontoVariable),
+        horas_trabajadas: cfg.horasTrabajadas ?? null,
+        tarifa_hora: cfg.tarifaHora ?? null,
+        periodo_mes: periodoMes,
         es_recurrente: Boolean(cfg.esRecurrente),
         recurrencia_activa: Boolean(cfg.esRecurrente),
         recurrencia_frecuencia: cfg.esRecurrente ? freq : null,
@@ -879,6 +1018,11 @@ export async function conciliarComprobante(params: {
       data: {
         cuenta_por_pagar_id: nuevaCxp.id,
         monto: montoMxn,
+        monto_neto: isForeignCurrency ? comp.monto : montoMxn,
+        moneda: monedaCxp,
+        monto_usd: montoUsdRef,
+        tipo_cambio: isForeignCurrency ? rate : null,
+        fuente_pago: comp.medio_pago || 'Transferencia',
         fecha: fechaDate,
         metodo_pago: comp.medio_pago || 'Transferencia',
         referencia: `${comp.referencia || comp.folio}${fxTag}`,
@@ -889,7 +1033,7 @@ export async function conciliarComprobante(params: {
       const mov = await prisma.movimientoFinanciero.create({
         data: {
           fecha: fechaDate,
-          descripcion: `[Pago ${comp.folio}] ${descFinal}${fxTag} (CXP: ${nuevaCxp.folio}${cfg.esRecurrente ? ' · Recurrente' : ''})`,
+          descripcion: `[Pago ${comp.folio}] ${descFinal}${fxTag} (CXP: ${nuevaCxp.folio}${cfg.esMontoVariable ? ' · Consultor Variable' : cfg.esRecurrente ? ' · Recurrente' : ''})`,
           monto: montoMxn,
           monto_usd: montoUsdRef,
           tipo_flujo: 'OPERATIVO',
@@ -968,11 +1112,13 @@ export async function conciliarComprobante(params: {
     success: true,
     message: facturaFolio
       ? `Cobro ${comp.folio} aplicado a Factura ${facturaFolio} ($${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}).`
-      : cxpRecurrenteCreada
-        ? `Comprobante ${comp.folio} registrado como CXP Recurrente (${cuentaPorPagarFolio} pagada${nextCycleFolio ? ` · próximo cobro ${nextCycleFolio} programado para ${nextCycleDueIso}` : ''}).`
-        : montoUsdRef !== null
-          ? `Comprobante ${comp.folio} conciliado: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}.`
-          : `Comprobante ${comp.folio} conciliado exitosamente por $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`,
+      : cxpCustomMessage
+        ? cxpCustomMessage
+        : cxpRecurrenteCreada
+          ? `Comprobante ${comp.folio} registrado como CXP Recurrente (${cuentaPorPagarFolio} pagada${nextCycleFolio ? ` · próximo cobro ${nextCycleFolio} programado para ${nextCycleDueIso}` : ''}).`
+          : montoUsdRef !== null
+            ? `Comprobante ${comp.folio} conciliado: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}.`
+            : `Comprobante ${comp.folio} conciliado exitosamente por $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`,
     comprobante: comp,
   };
 }

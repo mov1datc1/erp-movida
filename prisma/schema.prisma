@@ -508,16 +508,21 @@ enum MetodoPagoCFDI {
 // Módulo de Cuentas por Pagar (Proveedores)
 // -------------------------------------
 model Proveedor {
-  id                String   @id @default(uuid())
-  nombre            String
-  empresa           String?
-  rfc               String?
-  correo            String?
-  telefono          String?
-  direccion         String?
-  notas             String?
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id                  String   @id @default(uuid())
+  nombre              String
+  empresa             String?
+  rfc                 String?
+  correo              String?
+  telefono            String?
+  direccion           String?
+  notas               String?
+  es_consultor        Boolean  @default(false)
+  alias_pago          String?  // Nombres en Zelle/ACH/banco para auto-match (ej. "Mendi Global, Joel")
+  tarifa_hora_default Float?
+  moneda_default      String?  @default("MXN") // MXN | USD
+  medio_pago_default  String?  // Zelle, Transferencia ACH, SPEI, PayPal
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   cuentas_por_pagar CuentaPorPagar[]
   transacciones_freq TransaccionFrecuente[]
@@ -542,10 +547,16 @@ model CuentaPorPagar {
   proyecto_id       String?
   proyecto          Proyecto?     @relation(fields: [proyecto_id], references: [id], onDelete: SetNull)
 
-  // Moneda / suscripciones internacionales y medio de pago habitual
+  // Moneda / suscripciones internacionales, consultores variables y medio de pago habitual
   moneda                        String    @default("MXN") // MXN | USD
-  monto_usd                     Float?    // Referencia USD para suscripciones SaaS / Cloud
-  medio_pago_habitual           String?   // Tarjeta Mercado Pago, SPEI, Zelle, PayPal
+  monto_usd                     Float?    // Monto total en USD (para consultores y suscripciones en dólares)
+  monto_pagado_usd              Float     @default(0)     // Acumulado de abonos parciales aplicados en USD
+  tipo_cambio_ref               Float?    // Tasa de cambio de referencia MXN/USD para reportes globales
+  medio_pago_habitual           String?   // Zelle, Transferencia ACH, Tarjeta Mercado Pago, SPEI, PayPal
+  es_monto_variable             Boolean   @default(false) // true = consultor mensual variable por horas
+  horas_trabajadas              Float?    // Horas trabajadas en el mes/periodo
+  tarifa_hora                   Float?    // Tarifa por hora en la moneda de la CXP
+  periodo_mes                   String?   // Mes de servicio YYYY-MM (ej. 2026-12)
 
   // Recurrencia automática de Cuentas por Pagar (Suscripciones, Hosting, Renta, Proveedores fijos)
   es_recurrente                 Boolean   @default(false)
@@ -571,7 +582,10 @@ model PagoParcial {
   monto              Float
   monto_neto         Float?   // Monto real depositado tras comisión (ej. PayPal)
   comision           Float?   @default(0) // Retención/comisión de pasarela (PayPal, Stripe, Banco)
-  fuente_pago        String?  // PayPal, Stripe, Mercado Pago, SPEI, Zelle
+  fuente_pago        String?  // PayPal, Stripe, Mercado Pago, SPEI, Zelle, Transferencia ACH
+  moneda             String?  @default("MXN") // Moneda del abono (MXN | USD)
+  monto_usd          Float?   // Importe exacto en USD del abono (ej. $1,000 USD vía Zelle/ACH)
+  tipo_cambio        Float?   // Tipo de cambio aplicado en la fecha del abono
   fecha              DateTime @default(now())
   metodo_pago        String?
   referencia         String?

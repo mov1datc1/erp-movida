@@ -41,6 +41,7 @@ interface ContableClientProps {
   facturasPendientes?: any[];
   facturasCobrar?: any[];
   cuentasPorPagar?: any[];
+  proveedores?: any[];
   oportunidadesMes?: any[];
   lineasProducto?: any[];
   proyectos?: any[];
@@ -56,6 +57,7 @@ export default function ContableClient({
   facturasPendientes = [],
   facturasCobrar = [],
   cuentasPorPagar = [],
+  proveedores = [],
   oportunidadesMes = [],
   lineasProducto = [],
   proyectos = [],
@@ -442,6 +444,7 @@ export default function ContableClient({
         <AgenteGastosWhatsAppView 
           initialStore={gastosStore}
           cuentasPorPagar={cuentasPorPagar}
+          proveedores={proveedores}
           facturasCobrar={facturasCobrar}
           proyectos={proyectos}
         />
