@@ -1174,6 +1174,28 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                       </td>
                       <td className="px-6 py-4 text-right">
                         <div className="flex justify-end gap-1.5">
+                          {f.requiere_cfdi && f.estatus_cfdi === 'FACTURADO' && (
+                            <>
+                              <a
+                                href={`/api/fiscal/descargar?facturaId=${f.id}&tipo=pdf`}
+                                download
+                                onClick={(e) => e.stopPropagation()}
+                                className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                                title="Descargar PDF CFDI 4.0"
+                              >
+                                <Download className="w-3 h-3" /> PDF
+                              </a>
+                              <a
+                                href={`/api/fiscal/descargar?facturaId=${f.id}&tipo=xml`}
+                                download
+                                onClick={(e) => e.stopPropagation()}
+                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                                title="Descargar XML CFDI 4.0"
+                              >
+                                <Download className="w-3 h-3" /> XML
+                              </a>
+                            </>
+                          )}
                           <button
                             onClick={(e) => openRecurrenciaModal(f, e)}
                             className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
@@ -1391,18 +1413,18 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                 {editingId && activeFactura?.requiere_cfdi && activeFactura?.estatus_cfdi === 'FACTURADO' && (
                   <div className="flex gap-2 flex-wrap">
                     <a 
-                      href={activeFactura.url_pdf}
-                      target="_blank"
-                      rel="noreferrer"
+                      href={`/api/fiscal/descargar?facturaId=${activeFactura.id}&tipo=pdf`}
+                      download
                       className="flex items-center gap-2 px-3 py-1.5 text-sm font-semibold text-rose-700 bg-rose-100 hover:bg-rose-200 rounded-lg transition-colors"
+                      title="Descargar PDF CFDI 4.0 directamente"
                     >
                       <Download className="w-4 h-4" /> PDF
                     </a>
                     <a 
-                      href={activeFactura.url_xml}
-                      target="_blank"
-                      rel="noreferrer"
+                      href={`/api/fiscal/descargar?facturaId=${activeFactura.id}&tipo=xml`}
+                      download
                       className="flex items-center gap-2 px-3 py-1.5 text-sm font-semibold text-slate-700 bg-slate-200 hover:bg-slate-300 rounded-lg transition-colors"
+                      title="Descargar XML CFDI 4.0 directamente"
                     >
                       <Download className="w-4 h-4" /> XML
                     </a>
@@ -2152,21 +2174,19 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
 
                               {hasStampedRep && (
                                 <>
-                                  {pago.url_pdf_complemento && (
+                                  {(pago.url_pdf_complemento || pago.complemento_id) && (
                                     <a
-                                      href={pago.url_pdf_complemento}
-                                      target="_blank"
-                                      rel="noreferrer"
+                                      href={`/api/fiscal/descargar?pagoId=${pago.id}&tipo=pdf`}
+                                      download
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 text-xs font-bold transition-colors"
                                     >
                                       <Download className="w-3.5 h-3.5" /> PDF REP
                                     </a>
                                   )}
-                                  {pago.url_xml_complemento && (
+                                  {(pago.url_xml_complemento || pago.complemento_id) && (
                                     <a
-                                      href={pago.url_xml_complemento}
-                                      target="_blank"
-                                      rel="noreferrer"
+                                      href={`/api/fiscal/descargar?pagoId=${pago.id}&tipo=xml`}
+                                      download
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold transition-colors"
                                     >
                                       <Download className="w-3.5 h-3.5" /> XML REP

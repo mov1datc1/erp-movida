@@ -493,9 +493,10 @@ export async function timbrarFacturaCFDI(facturaId: string, timbradoData: {
       export: timbradoData.exportacion || (factura.es_usa ? '04' : '01'),
     });
 
-    // 4. Descargar PDF y XML reales y archivarlos en Supabase Storage
+    // 4. Descargar PDF y XML reales y archivarlos en Supabase Storage (con sufijo UUID para evitar colisión Sandbox vs Live)
     const monthStr = new Date().toISOString().slice(0, 7);
-    const baseFile = `CFDI_${invoice.folio_number || invoice.id}`;
+    const uuidShort = (invoice.uuid || invoice.id || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8);
+    const baseFile = `CFDI_${invoice.folio_number || invoice.id}_${uuidShort}`;
     let urlPdf: string | null = invoice.verification_url || null;
     let urlXml: string | null = invoice.verification_url || null;
 
@@ -942,7 +943,8 @@ export async function timbrarComplementoPagoREP(pagoId: string, repData: Timbrad
     // Descargar y archivar PDF y XML del REP en Supabase Storage
     const monthStr = repData.fecha_pago.slice(0, 7);
     const safeFolio = (factura.folio_fiscal || factura.folio).replace(/[^a-zA-Z0-9_-]/g, '');
-    const baseFile = `REP_${safeFolio}_P${numParcialidad}_${repInvoice.folio_number || repInvoice.id.slice(-6)}`;
+    const repUuidShort = (repInvoice.uuid || repInvoice.id || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8);
+    const baseFile = `REP_${safeFolio}_P${numParcialidad}_${repInvoice.folio_number || repInvoice.id.slice(-6)}_${repUuidShort}`;
     let urlPdf: string | null = repInvoice.verification_url || null;
     let urlXml: string | null = repInvoice.verification_url || null;
 
