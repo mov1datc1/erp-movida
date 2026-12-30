@@ -538,6 +538,7 @@ export async function conciliarComprobante(params: {
   fechaReportada?: string;
   tipoCambio?: number;
   comisionPasarela?: number;
+  comisionModo?: 'DESCONTAR' | 'SUMAR';
   fuentePago?: string;
   crearCxpNueva?: {
     proveedorNombre: string;
@@ -675,13 +676,41 @@ export async function conciliarComprobante(params: {
     const comisionRaw = Number(params.comisionPasarela || 0);
     const comisionVal = Number.isFinite(comisionRaw) && comisionRaw > 0 ? Number(comisionRaw.toFixed(2)) : 0;
 
-    // Monto neto recibido en moneda de la factura + comisión de pasarela (ej. PayPal) para saldar la factura al 100%
-    const montoNetoFactura = factura.es_usa
+    // Monto del comprobante en la moneda de la factura
+    const montoComprobanteFac = factura.es_usa
       ? (isForeignCurrency ? comp.monto : montoUsdRef ?? comp.monto)
       : montoMxn;
-    const montoAplicadoFactura = Number((montoNetoFactura + comisionVal).toFixed(2));
+    const saldoPendienteFac = Math.max(0, Number((factura.monto_total - (factura.monto_pagado || 0)).toFixed(2)));
+
+    // Modo comisión:
+    // - 'DESCONTAR': el comprobante trae el BRUTO pagado por el cliente (ej. $12,000) -> Factura $12,000, Comisión -$623.84, Neto caja $11,376.16
+    // - 'SUMAR': el comprobante trae el NETO depositado por la pasarela (ej. $11,376.16) -> Factura $12,000, Comisión -$623.84, Neto caja $11,376.16
+    const comisionModo: 'DESCONTAR' | 'SUMAR' =
+      params.comisionModo === 'DESCONTAR' || params.comisionModo === 'SUMAR'
+        ? params.comisionModo
+        : montoComprobanteFac >= saldoPendienteFac - 0.5
+          ? 'DESCONTAR'
+          : 'SUMAR';
+
+    if (comisionModo === 'DESCONTAR' && comisionVal > montoComprobanteFac) {
+      throw new Error('La comisión retenida no puede ser mayor al monto del comprobante.');
+    }
+
+    const montoAplicadoFactura =
+      comisionModo === 'DESCONTAR'
+        ? Number(montoComprobanteFac.toFixed(2))
+        : Number((montoComprobanteFac + comisionVal).toFixed(2));
+    const montoNetoFactura =
+      comisionModo === 'DESCONTAR'
+        ? Math.max(0, Number((montoComprobanteFac - comisionVal).toFixed(2)))
+        : Number(montoComprobanteFac.toFixed(2));
+
     const comisionMxn = factura.es_usa ? Number((comisionVal * rate).toFixed(2)) : comisionVal;
-    const montoBrutoMxn = Number((montoMxn + comisionMxn).toFixed(2));
+    const montoBrutoMxn =
+      comisionModo === 'DESCONTAR'
+        ? Number(montoMxn.toFixed(2))
+        : Number((montoMxn + comisionMxn).toFixed(2));
+    const montoNetoMxn = Math.max(0, Number((montoBrutoMxn - comisionMxn).toFixed(2)));
 
     const nuevoMontoPagado = Number(((factura.monto_pagado || 0) + montoAplicadoFactura).toFixed(2));
     const nuevoEstatus = nuevoMontoPagado >= factura.monto_total - 0.5 ? 'PAGADA' : 'PAGADA_PARCIALMENTE';
@@ -731,10 +760,15 @@ export async function conciliarComprobante(params: {
           fecha: fechaDate,
           descripcion:
             comisionMxn > 0
-              ? `[Cobro ${comp.folio}] ${factura.cliente?.empresa || factura.cliente?.nombre} · Factura ${facturaFolio} (${fuentePago} · Neto $${montoMxn.toFixed(2)} + Com. $${comisionMxn.toFixed(2)})${fxTag}`
+              ? `[Cobro ${comp.folio}] ${factura.cliente?.empresa || factura.cliente?.nombre} · Factura ${facturaFolio} (${fuentePago} · Neto $${montoNetoMxn.toFixed(2)} + Com. $${comisionMxn.toFixed(2)})${fxTag}`
               : `[Cobro ${comp.folio}] ${factura.cliente?.empresa || factura.cliente?.nombre} · Factura ${facturaFolio} (${fuentePago})${fxTag}`,
           monto: montoBrutoMxn,
-          monto_usd: montoUsdRef !== null ? Number((montoUsdRef + (factura.es_usa ? comisionVal : 0)).toFixed(2)) : null,
+          monto_usd:
+            montoUsdRef !== null
+              ? Number(
+                  (comisionModo === 'SUMAR' && factura.es_usa ? montoUsdRef + comisionVal : montoUsdRef).toFixed(2)
+                )
+              : null,
           tipo_flujo: 'OPERATIVO',
           sentido: 'INGRESO',
           origen: `${fuentePago}${comp.banco ? ` - ${comp.banco}` : ''}`,
@@ -777,7 +811,7 @@ export async function conciliarComprobante(params: {
           cliente_id: factura.cliente_id,
           tipo: 'SISTEMA',
           titulo: `Pago recibido vía ${fuentePago} (${comp.folio}) — Factura ${facturaFolio}`,
-          descripcion: `Neto recibido: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${comisionMxn > 0 ? ` + Comisión ${fuentePago}: $${comisionMxn.toFixed(2)} MXN` : ''}${fxTag}. Estatus factura: ${nuevoEstatus}.`,
+          descripcion: `Neto en caja: $${montoNetoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${comisionMxn > 0 ? ` + Comisión ${fuentePago}: $${comisionMxn.toFixed(2)} MXN (Total aplicado factura: $${montoBrutoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN)` : ''}${fxTag}. Estatus factura: ${nuevoEstatus}.`,
         },
       })
       .catch(() => null);

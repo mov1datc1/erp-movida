@@ -190,6 +190,7 @@ export default function AgenteGastosWhatsAppView({
   const [tipoCambio, setTipoCambio] = useState<string>('20.00');
   const [liquidarConComision, setLiquidarConComision] = useState<boolean>(false);
   const [comisionPasarela, setComisionPasarela] = useState<string>('0');
+  const [comisionModo, setComisionModo] = useState<'DESCONTAR' | 'SUMAR'>('DESCONTAR');
   const [fuentePagoCxc, setFuentePagoCxc] = useState<string>('PayPal');
   const [isReconciling, setIsReconciling] = useState(false);
 
@@ -357,20 +358,33 @@ export default function AgenteGastosWhatsAppView({
       setTipoCambio(comp.tipo_cambio ? String(comp.tipo_cambio) : '20.00');
     }
 
-    // Buscar factura CXC coincidente (sirve también si el usuario cambia EGRESO -> INGRESO)
-    const matchingFac = facturasCobrar.find((fac) => {
-      const pendiente = fac.monto_total - fac.monto_pagado;
-      const coincideMonto =
+    // Buscar factura CXC coincidente priorizando (1) cliente + monto exacto, (2) monto exacto, (3) cliente
+    const searchStr = `${comp.pagador} ${comp.destinatario} ${comp.nota_whatsapp || ''} ${comp.proyecto_nombre || ''}`.toLowerCase();
+    const scoreFactura = (fac: FacturaCobrarOption) => {
+      const pendiente = Math.max(0, fac.monto_total - fac.monto_pagado);
+      const coincideMontoExacto =
         Math.abs(pendiente - comp.monto) < 5 ||
-        (comp.subtotal && Math.abs(pendiente - comp.subtotal) < 5);
-      const clientName = `${fac.cliente?.empresa || ''} ${fac.cliente?.nombre || ''}`.toLowerCase();
-      const searchStr = `${comp.pagador} ${comp.destinatario} ${comp.nota_whatsapp || ''}`.toLowerCase();
-      const token = clientName.split(/\s+/).find((w) => w.length >= 4);
-      return coincideMonto || (token && searchStr.includes(token));
-    });
+        (Boolean(comp.subtotal) && Math.abs(pendiente - Number(comp.subtotal)) < 5);
+      const coincideMontoConComision = pendiente > comp.monto && pendiente - comp.monto <= pendiente * 0.15;
+      const clientTokens = `${fac.cliente?.empresa || ''} ${fac.cliente?.nombre || ''}`
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length >= 4);
+      const coincideCliente = clientTokens.some((tok) => searchStr.includes(tok));
+      if (coincideCliente && coincideMontoExacto) return 4;
+      if (coincideCliente && coincideMontoConComision) return 3;
+      if (coincideMontoExacto) return 2;
+      if (coincideCliente) return 1;
+      return 0;
+    };
+    const rankedFacturas = [...facturasCobrar]
+      .map((fac) => ({ fac, score: scoreFactura(fac) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+    const matchingFac = rankedFacturas[0]?.fac;
     setSelectedFacturaId(matchingFac?.id || facturasCobrar[0]?.id || '');
     const initialFac = matchingFac || facturasCobrar[0];
-    const detectedSource = /paypal/i.test(`${comp.medio_pago} ${comp.banco || ''} ${comp.nota_whatsapp || ''}`)
+    const detectedSource = /paypal/i.test(`${comp.medio_pago} ${comp.banco || ''} ${comp.nota_whatsapp || ''} ${comp.resumen_ejecutivo || ''}`)
       ? 'PayPal'
       : /stripe/i.test(`${comp.medio_pago} ${comp.banco || ''}`)
         ? 'Stripe'
@@ -383,10 +397,12 @@ export default function AgenteGastosWhatsAppView({
     if (initialFac && !initialFac.es_usa && comp.moneda === 'MXN') {
       const saldo = Math.max(0, initialFac.monto_total - initialFac.monto_pagado);
       const diff = Number((saldo - comp.monto).toFixed(2));
-      const looksLikeFee = diff > 0 && diff <= saldo * 0.2;
-      setLiquidarConComision(looksLikeFee && detectedSource === 'PayPal');
-      setComisionPasarela(looksLikeFee ? String(diff) : '0');
+      const looksLikeNetDeposit = diff > 0.5 && diff <= saldo * 0.2;
+      setComisionModo(looksLikeNetDeposit ? 'SUMAR' : 'DESCONTAR');
+      setLiquidarConComision(looksLikeNetDeposit && detectedSource === 'PayPal');
+      setComisionPasarela(looksLikeNetDeposit ? String(diff) : '0');
     } else {
+      setComisionModo('DESCONTAR');
       setLiquidarConComision(false);
       setComisionPasarela('0');
     }
@@ -543,6 +559,7 @@ export default function AgenteGastosWhatsAppView({
         tipoCambio: needsFx ? parsedRate : undefined,
         comisionPasarela:
           conciliarModo === 'CXC' && liquidarConComision ? parseFloat(comisionPasarela) || 0 : undefined,
+        comisionModo: conciliarModo === 'CXC' && liquidarConComision ? comisionModo : undefined,
         fuentePago: conciliarModo === 'CXC' ? fuentePagoCxc : undefined,
         crearCxpNueva:
           conciliarModo === 'NUEVA_CXP'
@@ -1793,12 +1810,17 @@ export default function AgenteGastosWhatsAppView({
 
                 {selectedFac && (() => {
                   const saldoFac = Math.max(0, Number((selectedFac.monto_total - selectedFac.monto_pagado).toFixed(2)));
-                  const netoEnMonedaFac = selectedFac.es_usa
+                  const montoCompFac = selectedFac.es_usa
                     ? (isForeign ? selectedComprobante.monto : previewUsdRef ?? selectedComprobante.monto)
                     : previewMxn;
-                  const diffSugerida = Number(Math.max(0, saldoFac - netoEnMonedaFac).toFixed(2));
+                  const diffSugerida = Number(Math.max(0, saldoFac - montoCompFac).toFixed(2));
                   const comVal = liquidarConComision ? Math.max(0, parseFloat(comisionPasarela) || 0) : 0;
                   const monedaFac = selectedFac.es_usa ? 'USD' : 'MXN';
+                  const ingresoFacturaPreview =
+                    comisionModo === 'DESCONTAR' ? montoCompFac : montoCompFac + comVal;
+                  const netoCajaPreview =
+                    comisionModo === 'DESCONTAR' ? Math.max(0, montoCompFac - comVal) : montoCompFac;
+                  const comisionExcedeBruto = comisionModo === 'DESCONTAR' && comVal > montoCompFac;
                   return (
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between text-[11px] bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
@@ -1838,8 +1860,15 @@ export default function AgenteGastosWhatsAppView({
                               onChange={(e) => {
                                 const checked = e.target.checked;
                                 setLiquidarConComision(checked);
-                                if (checked && (!comisionPasarela || parseFloat(comisionPasarela) <= 0) && diffSugerida > 0) {
-                                  setComisionPasarela(String(diffSugerida));
+                                if (checked) {
+                                  if (diffSugerida > 0.5) {
+                                    setComisionModo('SUMAR');
+                                    if (!comisionPasarela || parseFloat(comisionPasarela) <= 0) {
+                                      setComisionPasarela(String(diffSugerida));
+                                    }
+                                  } else {
+                                    setComisionModo('DESCONTAR');
+                                  }
                                 }
                               }}
                               className="rounded accent-amber-600 w-4 h-4"
@@ -1851,42 +1880,71 @@ export default function AgenteGastosWhatsAppView({
                         </div>
 
                         {liquidarConComision && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-amber-200/70 items-center">
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-amber-900 mb-1">
-                                Comisión retenida ({monedaFac})
-                              </label>
-                              <div className="flex gap-1.5">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  value={comisionPasarela}
-                                  onChange={(e) => setComisionPasarela(e.target.value)}
-                                  className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold font-mono text-slate-900"
-                                />
-                                {diffSugerida > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setComisionPasarela(String(diffSugerida))}
-                                    className="px-2 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold whitespace-nowrap cursor-pointer"
-                                    title="Usar diferencia exacta para liquidar factura al 100%"
-                                  >
-                                    Exacta (${diffSugerida})
-                                  </button>
-                                )}
-                              </div>
+                          <div className="space-y-2.5 pt-2 border-t border-amber-200/70">
+                            {/* Selector claro: Descontar (comprobante es Bruto) vs Sumar (comprobante es Neto) */}
+                            <div className="grid grid-cols-2 gap-1.5 bg-amber-100/70 p-1 rounded-xl">
+                              <button
+                                type="button"
+                                onClick={() => setComisionModo('DESCONTAR')}
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                                  comisionModo === 'DESCONTAR'
+                                    ? 'bg-[#00015c] text-white shadow-sm'
+                                    : 'text-amber-950 hover:bg-white/60'
+                                }`}
+                              >
+                                − Descontar (comprobante es Bruto)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setComisionModo('SUMAR')}
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                                  comisionModo === 'SUMAR'
+                                    ? 'bg-[#00015c] text-white shadow-sm'
+                                    : 'text-amber-950 hover:bg-white/60'
+                                }`}
+                              >
+                                + Sumar (comprobante es Neto)
+                              </button>
                             </div>
-                            <div className="text-[11px] text-amber-950 bg-white/80 rounded-xl p-2 border border-amber-200/60 space-y-0.5">
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
                               <div>
-                                Ingreso factura: <strong>${(netoEnMonedaFac + comVal).toLocaleString('en-US', { minimumFractionDigits: 2 })} {monedaFac}</strong>
+                                <label className="block text-[10px] font-bold uppercase text-amber-900 mb-1">
+                                  Comisión retenida ({monedaFac})
+                                </label>
+                                <div className="flex gap-1.5">
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={comisionPasarela}
+                                    onChange={(e) => setComisionPasarela(e.target.value)}
+                                    className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold font-mono text-slate-900"
+                                  />
+                                  {comisionModo === 'SUMAR' && diffSugerida > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setComisionPasarela(String(diffSugerida))}
+                                      className="px-2 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                                      title="Usar diferencia exacta para liquidar factura al 100%"
+                                    >
+                                      Exacta (${diffSugerida})
+                                    </button>
+                                  )}
+                                </div>
                               </div>
-                              <div>
-                                Gasto comisión ({fuentePagoCxc}): <strong className="text-rose-700">-${comVal.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
-                              </div>
-                              <div className="text-emerald-700 font-bold">
-                                Neto en caja: ${netoEnMonedaFac.toLocaleString('en-US', { minimumFractionDigits: 2 })} {monedaFac}
-                                {netoEnMonedaFac + comVal >= saldoFac - 0.5 ? ' · LIQUIDADA 100%' : ''}
+                              <div className="text-[11px] text-amber-950 bg-white/80 rounded-xl p-2 border border-amber-200/60 space-y-0.5">
+                                <div>
+                                  Ingreso factura: <strong>${ingresoFacturaPreview.toLocaleString('en-US', { minimumFractionDigits: 2 })} {monedaFac}</strong>
+                                </div>
+                                <div>
+                                  Gasto comisión ({fuentePagoCxc}): <strong className="text-rose-700">-${comVal.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
+                                </div>
+                                <div className={comisionExcedeBruto ? 'text-rose-700 font-bold' : 'text-emerald-700 font-bold'}>
+                                  {comisionExcedeBruto
+                                    ? 'La comisión supera el monto del comprobante'
+                                    : `Neto en caja: $${netoCajaPreview.toLocaleString('en-US', { minimumFractionDigits: 2 })} ${monedaFac}${ingresoFacturaPreview >= saldoFac - 0.5 ? ' · LIQUIDADA 100%' : ''}`}
+                                </div>
                               </div>
                             </div>
                           </div>

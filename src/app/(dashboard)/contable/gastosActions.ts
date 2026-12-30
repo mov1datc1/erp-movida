@@ -67,6 +67,7 @@ export async function conciliarComprobanteAction(params: {
   fechaReportada?: string;
   tipoCambio?: number;
   comisionPasarela?: number;
+  comisionModo?: 'DESCONTAR' | 'SUMAR';
   fuentePago?: string;
   crearCxpNueva?: {
     proveedorNombre: string;
