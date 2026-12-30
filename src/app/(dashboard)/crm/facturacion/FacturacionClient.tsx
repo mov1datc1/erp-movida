@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useRef } from 'react';
 import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt, FlaskConical, RotateCcw } from "lucide-react";
-import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, timbrarComplementoPagoREP, reenviarComplementoPagoREP, revertirPruebaSandboxCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, type TimbradoItemOverride } from './actions';
+import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, timbrarComplementoPagoREP, reenviarComplementoPagoREP, revertirPruebaSandboxCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, generarFacturaRecurrenteIndividualAction, type TimbradoItemOverride } from './actions';
 import { registrarPagoParcialCxC } from '@/app/actions/pagos';
 import QRCode from 'react-qr-code';
 import { SatClaveSelector } from '@/components/fiscal/SatClaveSelector';
@@ -2694,6 +2694,39 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                       />
                     </div>
                   )}
+
+                  {/* Acción rápida: emitir solo el ciclo de este mes para esta factura */}
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2">
+                    <div className="text-[11px] font-semibold text-[#00015c] leading-snug">
+                      ¿Necesitas generar la factura de <strong>este mes ahora</strong> partiendo de esta plantilla (sin disparar las demás recurrentes)?
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isRunningRecurrencia || isLoading}
+                      onClick={async () => {
+                        setIsRunningRecurrencia(true);
+                        const res = await generarFacturaRecurrenteIndividualAction(recurrenciaFactura.id);
+                        setIsRunningRecurrencia(false);
+                        if (res.success) {
+                          setRecurrenciaFactura(null);
+                          showNotification(res.message || `Factura ${res.folio} generada para este mes.`, 'success');
+                        } else {
+                          showNotification(res.error || 'No se pudo generar la factura de este mes.', 'error');
+                        }
+                      }}
+                      className="w-full py-2 px-3 rounded-lg bg-white hover:bg-[#00015c] hover:text-white text-[#00015c] border border-[#0070c0]/40 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      {isRunningRecurrencia ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Generando ciclo de este mes...
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5" /> Generar factura de este mes ahora
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </>
               )}
 

@@ -803,6 +803,30 @@ export async function ejecutarFacturasRecurrentesAction() {
   }
 }
 
+export async function generarFacturaRecurrenteIndividualAction(facturaId: string): Promise<{
+  success: boolean;
+  folio?: string;
+  facturaId?: string;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const { generateSingleRecurringInvoice } = await import('@/lib/fiscal/recurringInvoices');
+    const res = await generateSingleRecurringInvoice(facturaId, {
+      triggeredBy: 'Facturación ERP (Ciclo individual)',
+    });
+    if (res.success) {
+      revalidatePath('/crm/facturacion');
+      revalidatePath('/contable');
+      revalidatePath('/oficina-virtual');
+    }
+    return res;
+  } catch (error: any) {
+    console.error('Error generando factura recurrente individual:', error);
+    return { success: false, error: error?.message || 'Error al generar la factura de este mes' };
+  }
+}
+
 // =========================================================================
 // COMPLEMENTO DE PAGO (REP 2.0 / CFDI TIPO 'P') PARA FACTURAS PPD
 // =========================================================================
