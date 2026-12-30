@@ -170,7 +170,12 @@ export default function AgenteGastosWhatsAppView({
   const [remitenteManual, setRemitenteManual] = useState('Ricardo Zerpa');
   const [chatNombre, setChatNombre] = useState('Gastos & Fi Movida');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [statusMessage, setStatusMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+    actionHref?: string;
+    actionLabel?: string;
+  } | null>(null);
 
   // Modal de Conciliación
   const [selectedComprobante, setSelectedComprobante] = useState<ComprobanteGastoView | null>(null);
@@ -599,6 +604,12 @@ export default function AgenteGastosWhatsAppView({
         setStatusMessage({
           type: 'success',
           text: res.message || 'Comprobante conciliado y registrado en el ERP exitosamente.',
+          ...(res.requiereComplemento
+            ? {
+                actionHref: '/crm/facturacion',
+                actionLabel: 'Ir a Timbrar REP 2.0 →',
+              }
+            : {}),
         });
         // Refrescar inmediatamente saldos de CXP abiertas para poder aplicar abonos consecutivos (Zelle #1, #2, #3...) sin recargar!
         router.refresh();
@@ -1066,7 +1077,15 @@ export default function AgenteGastosWhatsAppView({
             ) : (
               <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
             )}
-            <span>{statusMessage.text}</span>
+            <span className="flex-1">{statusMessage.text}</span>
+            {statusMessage.actionHref && statusMessage.actionLabel && (
+              <a
+                href={statusMessage.actionHref}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#00015c] hover:bg-[#0070c0] text-white text-xs font-bold shrink-0 transition-colors"
+              >
+                {statusMessage.actionLabel}
+              </a>
+            )}
           </div>
         )}
       </div>

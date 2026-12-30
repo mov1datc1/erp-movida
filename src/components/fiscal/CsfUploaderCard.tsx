@@ -28,6 +28,9 @@ export interface CsfResultPayload {
   estatus_sat: string;
   correo_constancia?: string | null;
   url_csf?: string | null;
+  verificado_sat_qr?: boolean;
+  cp_pdf_original?: string | null;
+  aviso_sat_qr?: string | null;
 }
 
 interface CsfUploaderCardProps {
@@ -173,9 +176,14 @@ export function CsfUploaderCard({
         {lastResult && (
           <div className="text-[11px] bg-white border border-emerald-200 rounded-lg px-2.5 py-2 space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-emerald-800 font-semibold">
-              <span className="flex items-center gap-1">
+              <span className="flex items-center gap-1 flex-wrap">
                 <FileCheck2 className="w-3.5 h-3.5 text-emerald-600" />
                 CSF leída: <span className="font-mono">{lastResult.rfc}</span> · C.P. {lastResult.codigo_postal}
+                {lastResult.verificado_sat_qr && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-blue-50 text-[#00015c] border border-blue-200 text-[10px] font-bold">
+                    <ShieldCheck className="w-2.5 h-2.5 text-[#0070c0]" /> Verificado SAT QR en vivo
+                  </span>
+                )}
               </span>
               <span
                 className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
@@ -185,6 +193,11 @@ export function CsfUploaderCard({
                 Padrón SAT: {lastResult.estatus_sat}
               </span>
             </div>
+            {lastResult.aviso_sat_qr && (
+              <div className="text-[10px] font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-2 py-1">
+                ⚡ {lastResult.aviso_sat_qr}
+              </div>
+            )}
             {lastResult.regimenes_detectados.length > 1 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
                 <span className="text-[10px] font-bold text-slate-500">Varios regímenes detectados — elige el principal:</span>
@@ -259,6 +272,12 @@ export function CsfUploaderCard({
         <div className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           {error}
+        </div>
+      )}
+
+      {lastResult?.aviso_sat_qr && (
+        <div className="text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+          ⚡ {lastResult.aviso_sat_qr}
         </div>
       )}
 

@@ -360,14 +360,28 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
     tipo_cambio: '20.00',
     objeto_imp_dr: '02',
     rfc_emisor_cta_ord: '',
+    nom_banco_ord_ext: '',
     cta_ordenante: '',
+    rfc_emisor_cta_ben: '',
     cta_beneficiario: '',
     enviar_al_cliente: true,
     email_cliente: '',
   });
 
   const openRepModal = (factura: any, pago: any, indexInList: number) => {
-    const fechaIso = pago.fecha ? new Date(pago.fecha).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const fechaIso = pago.fecha
+      ? new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'America/Mexico_City',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date(pago.fecha))
+      : new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'America/Mexico_City',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date());
     const pagosPrevios = (factura.pagos_parciales || []).slice(0, indexInList);
     const sumPrev = pagosPrevios.reduce((acc: number, p: any) => acc + (Number(p.monto) || 0), 0);
     const saldoAntCalc =
@@ -398,7 +412,9 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
           : '20.00',
       objeto_imp_dr: '02',
       rfc_emisor_cta_ord: '',
+      nom_banco_ord_ext: '',
       cta_ordenante: '',
+      rfc_emisor_cta_ben: '',
       cta_beneficiario: '',
       enviar_al_cliente: Boolean(factura.cliente?.email),
       email_cliente: factura.cliente?.email || '',
@@ -3410,7 +3426,9 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                       tipo_cambio: repTargetFactura.es_usa ? parseFloat(repFormData.tipo_cambio) || null : null,
                       objeto_imp_dr: repFormData.objeto_imp_dr,
                       rfc_emisor_cta_ord: repFormData.rfc_emisor_cta_ord || undefined,
+                      nom_banco_ord_ext: repFormData.nom_banco_ord_ext || undefined,
                       cta_ordenante: repFormData.cta_ordenante || undefined,
+                      rfc_emisor_cta_ben: repFormData.rfc_emisor_cta_ben || undefined,
                       cta_beneficiario: repFormData.cta_beneficiario || undefined,
                       enviar_al_cliente: repFormData.enviar_al_cliente,
                       email_cliente: repFormData.email_cliente,
@@ -3596,36 +3614,61 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     <ChevronDown className={`w-4 h-4 transition-transform ${repShowBankFields ? 'rotate-180' : ''}`} />
                   </button>
                   {repShowBankFields && (
-                    <div className="p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white border-t border-slate-100">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">RFC Banco Ordenante</label>
-                        <input
-                          type="text"
-                          value={repFormData.rfc_emisor_cta_ord}
-                          onChange={(e) => setRepFormData({ ...repFormData, rfc_emisor_cta_ord: e.target.value.toUpperCase() })}
-                          placeholder="Ej: BBA830831LJ2"
-                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">Cuenta Ordenante</label>
-                        <input
-                          type="text"
-                          value={repFormData.cta_ordenante}
-                          onChange={(e) => setRepFormData({ ...repFormData, cta_ordenante: e.target.value })}
-                          placeholder="10 a 18 dígitos"
-                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">Cuenta Beneficiario (Movida)</label>
-                        <input
-                          type="text"
-                          value={repFormData.cta_beneficiario}
-                          onChange={(e) => setRepFormData({ ...repFormData, cta_beneficiario: e.target.value })}
-                          placeholder="CLABE o cuenta receptora"
-                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
-                        />
+                    <div className="p-3.5 space-y-3 bg-white border-t border-slate-100">
+                      <p className="text-[11px] text-slate-500">
+                        Estos datos son <strong>opcionales</strong> ante el SAT. Si la captura del banco viene enmascarada con asteriscos (ej. <span className="font-mono">65**2406</span>), déjalos en blanco para evitar rechazos.
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">RFC Banco Ordenante</label>
+                          <input
+                            type="text"
+                            value={repFormData.rfc_emisor_cta_ord}
+                            onChange={(e) => setRepFormData({ ...repFormData, rfc_emisor_cta_ord: e.target.value.toUpperCase() })}
+                            placeholder="Ej: BSM970519DU8 / BBA830831LJ2"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">Cuenta Ordenante (sin asteriscos)</label>
+                          <input
+                            type="text"
+                            value={repFormData.cta_ordenante}
+                            onChange={(e) => setRepFormData({ ...repFormData, cta_ordenante: e.target.value })}
+                            placeholder="10 a 18 dígitos completos"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">RFC Banco Beneficiario (Movida)</label>
+                          <input
+                            type="text"
+                            value={repFormData.rfc_emisor_cta_ben}
+                            onChange={(e) => setRepFormData({ ...repFormData, rfc_emisor_cta_ben: e.target.value.toUpperCase() })}
+                            placeholder="Ej: BNM840515VB1 / BBA830831LJ2"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">Cuenta Beneficiario (sin asteriscos)</label>
+                          <input
+                            type="text"
+                            value={repFormData.cta_beneficiario}
+                            onChange={(e) => setRepFormData({ ...repFormData, cta_beneficiario: e.target.value })}
+                            placeholder="CLABE (18 dígitos) o cuenta completa"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">Nombre Banco Extranjero (solo si RFC ordenante es XEXX010101000)</label>
+                          <input
+                            type="text"
+                            value={repFormData.nom_banco_ord_ext}
+                            onChange={(e) => setRepFormData({ ...repFormData, nom_banco_ord_ext: e.target.value })}
+                            placeholder="Ej: Bank of America / Wells Fargo"
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg outline-none focus:border-[#0070c0]"
+                          />
+                        </div>
                       </div>
                     </div>
                   )}

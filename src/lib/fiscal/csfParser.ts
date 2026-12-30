@@ -28,6 +28,132 @@ export interface CsfExtractedData {
   estatus_sat: string;
   id_cif: string | null;
   correo_constancia: string | null;
+  verificado_sat_qr?: boolean;
+  cp_pdf_original?: string | null;
+  aviso_sat_qr?: string | null;
+}
+
+interface SatQrLiveData {
+  razon_social: string | null;
+  codigo_postal: string | null;
+  estatus_sat: string | null;
+  direccion: string | null;
+  colonia: string | null;
+  ciudad: string | null;
+  regimenes: string[];
+}
+
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Consulta en tiempo real el Validador QR oficial del SAT usando el idCIF + RFC de la constancia.
+ * Esto garantiza obtener el Código Postal, Razón Social, Estatus y Régimen VIGENTES al día de hoy
+ * incluso si el cliente envió un PDF de CSF de meses o años anteriores.
+ * Nunca lanza error: si el SAT no responde en 4.5s, devuelve null y se usan los datos del PDF.
+ */
+async function fetchLiveSatQrData(idCif: string, rfc: string): Promise<SatQrLiveData | null> {
+  const cleanIdCif = idCif.replace(/\D/g, '');
+  const cleanRfc = rfc.toUpperCase().replace(/[^A-ZÑ&0-9]/g, '');
+  if (!cleanIdCif || cleanIdCif.length < 6 || cleanRfc.length < 12) return null;
+
+  try {
+    const url = `https://siat.sat.gob.mx/app/qr/faces/pages/mobile/validadorqr.jsf?D1=10&D2=1&D3=${encodeURIComponent(`${cleanIdCif}_${cleanRfc}`)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4500),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; MovidaERP/1.0)',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    if (!html || !html.toUpperCase().includes(cleanRfc)) return null;
+
+    const pairs: Array<{ label: string; value: string }> = [];
+    const rowRe = /<td[^>]*>\s*<span[^>]*>([^<]+)<\/span>\s*<\/td>\s*<td[^>]*>([^<]*)<\/td>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = rowRe.exec(html)) !== null) {
+      const label = decodeHtmlEntities(m[1]).replace(/:$/, '').trim();
+      const value = decodeHtmlEntities(m[2]).trim();
+      if (label) pairs.push({ label, value });
+    }
+    if (pairs.length === 0) return null;
+
+    const norm = (s: string) =>
+      s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+
+    const getVal = (prefix: string) => {
+      const target = norm(prefix);
+      const found = pairs.find((p) => norm(p.label) === target || norm(p.label).startsWith(target));
+      return found?.value || '';
+    };
+
+    const cpRaw = getVal('CP').replace(/\D/g, '').slice(0, 5);
+    const cp = /^\d{5}$/.test(cpRaw) ? cpRaw : null;
+
+    const moralName = getVal('Denominacion o Razon Social');
+    const fisicaParts = [getVal('Nombre'), getVal('Apellido Paterno'), getVal('Apellido Materno')].filter(Boolean);
+    const razonRaw = moralName || (fisicaParts.length > 0 ? fisicaParts.join(' ') : '');
+    const razonSocial = razonRaw ? normalizeLegalNameForSAT(razonRaw) || razonRaw.toUpperCase() : null;
+
+    const estatusRaw = getVal('Situacion del contribuyente').toUpperCase();
+    const estatusSat = estatusRaw || null;
+
+    const tipoVial = getVal('Tipo de vialidad');
+    const nomVial = getVal('Nombre de la vialidad');
+    const numExt = getVal('Numero exterior');
+    const numInt = getVal('Numero interior');
+    const dirParts = [
+      [tipoVial, nomVial].filter(Boolean).join(' '),
+      numExt ? `#${numExt}` : '',
+      numInt ? `Int. ${numInt}` : '',
+    ].filter(Boolean);
+    const direccion = dirParts.length > 0 ? dirParts.join(' ').trim() : null;
+
+    const colonia = getVal('Colonia') || null;
+    const municipio = getVal('Municipio o delegacion');
+    const entidad = getVal('Entidad Federativa');
+    const ciudadParts = [municipio, entidad].filter(Boolean);
+    const ciudad =
+      ciudadParts.length === 2 && ciudadParts[0].toLowerCase() === ciudadParts[1].toLowerCase()
+        ? ciudadParts[0]
+        : ciudadParts.length > 0
+          ? ciudadParts.join(', ')
+          : null;
+
+    const regimenes = pairs
+      .filter((p) => norm(p.label) === 'regimen' && p.value)
+      .map((p) => p.value);
+
+    return {
+      razon_social: razonSocial,
+      codigo_postal: cp,
+      estatus_sat: estatusSat,
+      direccion,
+      colonia,
+      ciudad,
+      regimenes,
+    };
+  } catch (err) {
+    console.warn('[CSF SAT QR] Verificación en vivo omitida (fallback a PDF):', (err as Error)?.message);
+    return null;
+  }
 }
 
 const CSF_SYSTEM_PROMPT = `Eres un experto fiscalista del SAT México especializado en leer Constancias de Situación Fiscal (CSF) oficiales del SAT (CFDI 4.0).
@@ -191,20 +317,90 @@ export async function parseCsfDocument(params: {
       ? ciudadParts[0]
       : ciudadParts.join(', ');
 
+  const idCif = parsed.id_cif ? String(parsed.id_cif).trim() : null;
+  let finalRazon = razonNormalizada || razonOriginal.toUpperCase();
+  let finalCp = cpDigits;
+  let finalDireccion = calleParts.join(' ').trim();
+  let finalColonia = String(parsed.colonia || '').trim();
+  let finalCiudad = ciudadUnica.trim();
+  let finalEstatus = String(parsed.estatus_sat || 'ACTIVO').toUpperCase().trim();
+  let finalRegimen = regimenPrincipal;
+  let verificadoSatQr = false;
+  let cpPdfOriginal: string | null = null;
+  let avisoSatQr: string | null = null;
+
+  // Verificación automática en vivo contra el Validador QR oficial del SAT (si la CSF tiene idCIF)
+  if (idCif) {
+    const liveSat = await fetchLiveSatQrData(idCif, rfc);
+    if (liveSat) {
+      verificadoSatQr = true;
+      const cambios: string[] = [];
+
+      if (liveSat.codigo_postal && liveSat.codigo_postal !== finalCp) {
+        cpPdfOriginal = finalCp || null;
+        cambios.push(`C.P. actualizado de ${finalCp || 'vacío'} (PDF) → ${liveSat.codigo_postal} (vigente SAT)`);
+        finalCp = liveSat.codigo_postal;
+      }
+      if (liveSat.razon_social && liveSat.razon_social !== finalRazon) {
+        cambios.push(`Razón Social ajustada a "${liveSat.razon_social}"`);
+        finalRazon = liveSat.razon_social;
+      }
+      if (liveSat.estatus_sat) {
+        if (liveSat.estatus_sat !== finalEstatus) {
+          cambios.push(`Estatus SAT: ${liveSat.estatus_sat}`);
+        }
+        finalEstatus = liveSat.estatus_sat;
+      }
+      if (liveSat.direccion) finalDireccion = liveSat.direccion;
+      if (liveSat.colonia) finalColonia = liveSat.colonia;
+      if (liveSat.ciudad) finalCiudad = liveSat.ciudad;
+
+      if (liveSat.regimenes.length > 0) {
+        for (const regName of liveSat.regimenes) {
+          const code = mapRegimenTextToSatCode(regName);
+          if (code && !seenCodes.has(code)) {
+            seenCodes.add(code);
+            const oficial = SAT_REGIMENES_FISCALES.find((r) => r.clave === code);
+            regimenesDetectados.push({
+              clave: code,
+              descripcion: oficial?.descripcion || regName,
+              fecha_inicio: null,
+            });
+          }
+        }
+        regimenesDetectados.sort((a, b) => {
+          const ia = priorityOrder.indexOf(a.clave);
+          const ib = priorityOrder.indexOf(b.clave);
+          return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        });
+        if (regimenesDetectados[0]?.clave) {
+          finalRegimen = regimenesDetectados[0].clave;
+        }
+      }
+
+      if (cambios.length > 0) {
+        avisoSatQr = `Verificado en vivo con SAT QR: ${cambios.join(' · ')}.`;
+      }
+    }
+  }
+
   return {
     rfc,
-    razon_social: razonNormalizada || razonOriginal.toUpperCase(),
+    razon_social: finalRazon,
     razon_social_original: razonOriginal,
     regimen_capital: parsed.regimen_capital ? String(parsed.regimen_capital).trim() : null,
     tipo_persona: tipoPersona,
-    codigo_postal: cpDigits,
-    regimen_fiscal: regimenPrincipal,
+    codigo_postal: finalCp,
+    regimen_fiscal: finalRegimen,
     regimenes_detectados: regimenesDetectados,
-    direccion: calleParts.join(' ').trim(),
-    colonia: String(parsed.colonia || '').trim(),
-    ciudad: ciudadUnica.trim(),
-    estatus_sat: String(parsed.estatus_sat || 'ACTIVO').toUpperCase().trim(),
-    id_cif: parsed.id_cif ? String(parsed.id_cif).trim() : null,
+    direccion: finalDireccion,
+    colonia: finalColonia,
+    ciudad: finalCiudad,
+    estatus_sat: finalEstatus,
+    id_cif: idCif,
     correo_constancia: parsed.correo_constancia ? String(parsed.correo_constancia).trim() : null,
+    verificado_sat_qr: verificadoSatQr,
+    cp_pdf_original: cpPdfOriginal,
+    aviso_sat_qr: avisoSatQr,
   };
 }

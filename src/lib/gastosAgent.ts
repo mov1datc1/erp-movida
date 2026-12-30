@@ -11,8 +11,44 @@ import {
   type FrecuenciaRecurrenciaCxp,
 } from '@/lib/fiscal/recurringPayablesUtils';
 import { createNextCyclePayableFromTemplate } from '@/lib/fiscal/recurringPayables';
+import { mapFormaPagoTextToSat } from '@/lib/fiscal/satCatalogos';
 
 const INTEGRACION_PROVEEDOR = 'GASTOS_WHATSAPP_BUZON';
+
+/**
+ * Normaliza horas extraídas de comprobantes de WhatsApp/Correo (ej. "12:08:20", "12:08 p.m.",
+ * "4:39 p.m.", "09:15 a.m.", "16:39") a formato 24h "HH:MM" requerido por SAT REP 2.0.
+ */
+function normalizeHoraTo24h(rawHora?: string | null): string {
+  const txt = (rawHora || '').trim().toLowerCase();
+  if (txt) {
+    const ampmMatch = txt.match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*(a\.?\s*m\.?|p\.?\s*m\.?)/i);
+    if (ampmMatch) {
+      let hh = parseInt(ampmMatch[1], 10);
+      const mm = parseInt(ampmMatch[2], 10);
+      const isPm = ampmMatch[3].replace(/\s|\./g, '').toLowerCase() === 'pm';
+      if (Number.isFinite(hh) && Number.isFinite(mm) && hh >= 1 && hh <= 12 && mm >= 0 && mm <= 59) {
+        if (isPm && hh < 12) hh += 12;
+        if (!isPm && hh === 12) hh = 0;
+        return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+      }
+    }
+    const h24Match = txt.match(/(\d{1,2}):(\d{2})(?::\d{2})?/);
+    if (h24Match) {
+      const hh = parseInt(h24Match[1], 10);
+      const mm = parseInt(h24Match[2], 10);
+      if (Number.isFinite(hh) && Number.isFinite(mm) && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+        return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+      }
+    }
+  }
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'America/Mexico_City',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date());
+}
 
 // Comprobantes semilla del chat real de WhatsApp "Gastos & Fi Movida"
 const SEED_COMPROBANTES: ComprobanteGastoView[] = [
@@ -533,7 +569,14 @@ export async function conciliarComprobante(params: {
     esMontoVariable?: boolean;
     generarProximoCicloAhora?: boolean;
   };
-}): Promise<{ success: boolean; message: string; comprobante: ComprobanteGastoView }> {
+}): Promise<{
+  success: boolean;
+  message: string;
+  comprobante: ComprobanteGastoView;
+  requiereComplemento?: boolean;
+  facturaId?: string;
+  facturaFolio?: string;
+}> {
   const store = await getGastosStore();
   const index = store.comprobantes.findIndex(c => c.id === params.comprobanteId);
   if (index === -1) {
@@ -549,15 +592,23 @@ export async function conciliarComprobante(params: {
   }
 
   const fechaStr = params.fechaReportada?.trim() || comp.fecha || getTodayMexicoDate();
-  const fechaDate = new Date(`${fechaStr}T12:00:00Z`);
+  const horaPagoNorm = normalizeHoraTo24h(comp.hora);
+  const fechaDate = new Date(`${fechaStr}T${horaPagoNorm}:00-06:00`);
   const isForeignCurrency = (comp.moneda || 'MXN').toUpperCase() !== 'MXN';
   const parsedRate = Number(params.tipoCambio);
 
-  let facturaTarget: Awaited<ReturnType<typeof prisma.factura.findUnique<{ where: { id: string }; include: { cliente: true } }>>> = null;
+  let facturaTarget: Awaited<
+    ReturnType<
+      typeof prisma.factura.findUnique<{
+        where: { id: string };
+        include: { cliente: true; pagos_parciales: { orderBy: { createdAt: 'asc' } } };
+      }>
+    >
+  > = null;
   if (params.facturaId) {
     facturaTarget = await prisma.factura.findUnique({
       where: { id: params.facturaId },
-      include: { cliente: true },
+      include: { cliente: true, pagos_parciales: { orderBy: { createdAt: 'asc' } } },
     });
     if (!facturaTarget) throw new Error('La factura (Cuenta por Cobrar) seleccionada no existe.');
   }
@@ -607,6 +658,8 @@ export async function conciliarComprobante(params: {
   let nextCycleFolio: string | undefined;
   let nextCycleDueIso: string | undefined;
   let facturaFolio: string | undefined;
+  let requiereComplemento = false;
+  let repParcialidadLabel: string | undefined;
   let proveedorId: string | undefined;
   let proveedorNombre: string | undefined;
   let movimientoId: string | undefined;
@@ -633,6 +686,17 @@ export async function conciliarComprobante(params: {
     const nuevoMontoPagado = Number(((factura.monto_pagado || 0) + montoAplicadoFactura).toFixed(2));
     const nuevoEstatus = nuevoMontoPagado >= factura.monto_total - 0.5 ? 'PAGADA' : 'PAGADA_PARCIALMENTE';
 
+    // Precarga exacta SAT REP 2.0 (Parcialidad #, Saldo Anterior, Saldo Insoluto, Hora 24h, Forma SAT, Núm. Operación limpio)
+    const numParcialidad = (factura.pagos_parciales?.length || 0) + 1;
+    const saldoAnterior = Math.max(0, Number((factura.monto_total - (factura.monto_pagado || 0)).toFixed(2)));
+    const saldoInsoluto = Math.max(0, Number((saldoAnterior - montoAplicadoFactura).toFixed(2)));
+    const formaPagoSat = mapFormaPagoTextToSat(fuentePago);
+    const referenciaOperacionLimpia = (comp.referencia || '').trim() || comp.folio;
+    requiereComplemento = factura.metodo_pago === 'PPD' && Boolean(factura.uuid_sat);
+    if (requiereComplemento) {
+      repParcialidadLabel = `Parcialidad #${numParcialidad} · ${horaPagoNorm} hrs · Ref ${referenciaOperacionLimpia}`;
+    }
+
     const pagoParcial = await prisma.pagoParcial.create({
       data: {
         factura_id: factura.id,
@@ -641,8 +705,13 @@ export async function conciliarComprobante(params: {
         comision: comisionVal,
         fuente_pago: fuentePago,
         fecha: fechaDate,
+        hora_pago: horaPagoNorm,
+        forma_pago_sat: formaPagoSat,
+        num_parcialidad: numParcialidad,
+        saldo_anterior: saldoAnterior,
+        saldo_insoluto: saldoInsoluto,
         metodo_pago: fuentePago,
-        referencia: `${comp.referencia || comp.folio}${fxTag}${comisionVal > 0 ? ` · Com. ${fuentePago}: $${comisionVal.toFixed(2)}` : ''}`,
+        referencia: referenciaOperacionLimpia,
         requiere_complemento: factura.metodo_pago === 'PPD',
       },
     });
@@ -1111,7 +1180,9 @@ export async function conciliarComprobante(params: {
   return {
     success: true,
     message: facturaFolio
-      ? `Cobro ${comp.folio} aplicado a Factura ${facturaFolio} ($${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}).`
+      ? requiereComplemento
+        ? `Cobro ${comp.folio} aplicado a Factura PPD ${facturaFolio} ($${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN · ${repParcialidadLabel}). Listo para timbrar su Complemento de Pago (REP 2.0) en Facturación.`
+        : `Cobro ${comp.folio} aplicado a Factura ${facturaFolio} ($${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}).`
       : cxpCustomMessage
         ? cxpCustomMessage
         : cxpRecurrenteCreada
@@ -1120,6 +1191,9 @@ export async function conciliarComprobante(params: {
             ? `Comprobante ${comp.folio} conciliado: $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN${fxTag}.`
             : `Comprobante ${comp.folio} conciliado exitosamente por $${montoMxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN.`,
     comprobante: comp,
+    requiereComplemento,
+    facturaId: params.facturaId,
+    facturaFolio,
   };
 }
 

@@ -98,14 +98,29 @@ export async function conciliarComprobanteAction(params: {
     esMontoVariable?: boolean;
     generarProximoCicloAhora?: boolean;
   };
-}): Promise<{ success: boolean; message?: string; comprobante?: ComprobanteGastoView; error?: string }> {
+}): Promise<{
+  success: boolean;
+  message?: string;
+  comprobante?: ComprobanteGastoView;
+  requiereComplemento?: boolean;
+  facturaId?: string;
+  facturaFolio?: string;
+  error?: string;
+}> {
   try {
     const res = await conciliarComprobante(params);
     revalidatePath('/contable');
     revalidatePath('/crm/facturacion');
     revalidatePath('/cuentas-por-pagar');
     revalidatePath('/oficina-virtual');
-    return { success: true, message: res.message, comprobante: res.comprobante };
+    return {
+      success: true,
+      message: res.message,
+      comprobante: res.comprobante,
+      requiereComplemento: res.requiereComplemento,
+      facturaId: res.facturaId,
+      facturaFolio: res.facturaFolio,
+    };
   } catch (error: any) {
     console.error('Error en conciliarComprobanteAction:', error);
     return { success: false, error: error.message || 'Error conciliando comprobante.' };

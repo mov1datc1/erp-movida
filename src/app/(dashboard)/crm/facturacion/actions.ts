@@ -817,7 +817,9 @@ export type TimbradoREPInput = {
   num_operacion?: string;    // Referencia / clave de rastreo SPEI
   tipo_cambio?: number | null; // Si USD
   rfc_emisor_cta_ord?: string;
+  nom_banco_ord_ext?: string;
   cta_ordenante?: string;
+  rfc_emisor_cta_ben?: string;
   cta_beneficiario?: string;
   objeto_imp_dr?: string;    // '02' (default IVA 16%) | '01' (No objeto)
   enviar_al_cliente?: boolean;
@@ -902,6 +904,35 @@ export async function timbrarComplementoPagoREP(pagoId: string, repData: Timbrad
     const objetoImpDr = repData.objeto_imp_dr === '01' ? '01' : '02';
     const baseIva = Number((montoPagado / 1.16).toFixed(6));
 
+    // Validaciones SAT para datos bancarios opcionales (evitar rechazo por cuentas enmascaradas o incompletas)
+    const ctaOrdClean = (repData.cta_ordenante || '').trim();
+    const ctaBenClean = (repData.cta_beneficiario || '').trim();
+    const rfcOrdClean = (repData.rfc_emisor_cta_ord || '').trim().toUpperCase();
+    const rfcBenClean = (repData.rfc_emisor_cta_ben || '').trim().toUpperCase();
+    const bancoExtClean = (repData.nom_banco_ord_ext || '').trim();
+
+    if (ctaOrdClean.includes('*') || ctaBenClean.includes('*')) {
+      return {
+        success: false,
+        error:
+          'El SAT prohíbe cuentas bancarias enmascaradas con asteriscos (ej. 65**2406). Ingresa los 10 a 18 dígitos completos o deja los campos bancarios vacíos.',
+      };
+    }
+    if (ctaBenClean && !rfcBenClean) {
+      return {
+        success: false,
+        error:
+          'Si llenas la Cuenta Beneficiario, el SAT exige también el RFC del Banco Beneficiario (o deja ambos en blanco).',
+      };
+    }
+    if (ctaOrdClean && !rfcOrdClean) {
+      return {
+        success: false,
+        error:
+          'Si llenas la Cuenta Ordenante, el SAT exige también el RFC del Banco Ordenante (o deja ambos en blanco).',
+      };
+    }
+
     const { getFacturapiClient } = await import('@/lib/facturapi');
     const { uploadFiscalDocument } = await import('@/lib/fiscal/storageHelper');
     const facturapi = await getFacturapiClient();
@@ -936,9 +967,11 @@ export async function timbrarComplementoPagoREP(pagoId: string, repData: Timbrad
       currency: moneda,
       ...(moneda === 'USD' && repData.tipo_cambio ? { exchange: Number(repData.tipo_cambio) } : {}),
       ...(repData.num_operacion?.trim() ? { numOperacion: repData.num_operacion.trim() } : {}),
-      ...(repData.rfc_emisor_cta_ord?.trim() ? { rfcEmisorCtaOrd: repData.rfc_emisor_cta_ord.trim().toUpperCase() } : {}),
-      ...(repData.cta_ordenante?.trim() ? { ctaOrdenante: repData.cta_ordenante.trim() } : {}),
-      ...(repData.cta_beneficiario?.trim() ? { ctaBeneficiario: repData.cta_beneficiario.trim() } : {}),
+      ...(rfcOrdClean ? { rfcEmisorCtaOrd: rfcOrdClean } : {}),
+      ...(bancoExtClean ? { nomBancoOrdExt: bancoExtClean } : {}),
+      ...(ctaOrdClean ? { ctaOrdenante: ctaOrdClean } : {}),
+      ...(rfcBenClean ? { rfcEmisorCtaBen: rfcBenClean } : {}),
+      ...(ctaBenClean ? { ctaBeneficiario: ctaBenClean } : {}),
       related_documents: [relatedDoc],
     };
 
