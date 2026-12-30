@@ -596,7 +596,21 @@ export async function timbrarFacturaCFDI(facturaId: string, timbradoData: {
     return { success: true, factura: updatedFactura };
   } catch (error: any) {
     console.error('Error timbrando CFDI:', error);
-    return { success: false, error: error.message || 'Error desconocido al timbrar' };
+    const errMsg = error?.response?.data?.message || error?.message || 'Error desconocido al timbrar';
+    await prisma.agentActivityLog
+      .create({
+        data: {
+          agent_key: 'factura',
+          tipo: 'error',
+          titulo: `Rechazo al timbrar CFDI 4.0 · Factura ${facturaId.slice(0, 8)}`,
+          detalle: errMsg,
+          referencia_tipo: 'FACTURA',
+          referencia_id: facturaId,
+          ejecutado_por: 'Facturapi CFDI 4.0',
+        },
+      })
+      .catch(() => null);
+    return { success: false, error: errMsg };
   }
 }
 
@@ -1045,7 +1059,24 @@ export async function timbrarComplementoPagoREP(pagoId: string, repData: Timbrad
     return { success: true, pago: updatedPago };
   } catch (error: any) {
     console.error('Error timbrando Complemento de Pago REP 2.0:', error);
-    return { success: false, error: error?.message || 'Error desconocido al timbrar el Complemento de Pago' };
+    const errMsg =
+      error?.response?.data?.message ||
+      error?.message ||
+      'Error desconocido al timbrar el Complemento de Pago';
+    await prisma.agentActivityLog
+      .create({
+        data: {
+          agent_key: 'factura',
+          tipo: 'error',
+          titulo: `Rechazo al timbrar REP 2.0 · Pago ${pagoId.slice(0, 8)}`,
+          detalle: errMsg,
+          referencia_tipo: 'PAGO_PARCIAL',
+          referencia_id: pagoId,
+          ejecutado_por: 'Facturapi REP 2.0',
+        },
+      })
+      .catch(() => null);
+    return { success: false, error: errMsg };
   }
 }
 

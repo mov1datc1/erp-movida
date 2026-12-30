@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt, FlaskConical, RotateCcw } from "lucide-react";
 import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, timbrarComplementoPagoREP, reenviarComplementoPagoREP, revertirPruebaSandboxCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, type TimbradoItemOverride } from './actions';
 import { registrarPagoParcialCxC } from '@/app/actions/pagos';
@@ -348,6 +348,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
   const [repTargetFactura, setRepTargetFactura] = useState<any>(null);
   const [repShowBankFields, setRepShowBankFields] = useState(false);
   const [repResendingId, setRepResendingId] = useState<string | null>(null);
+  const [repError, setRepError] = useState<string | null>(null);
   const [repFormData, setRepFormData] = useState({
     fecha_pago: new Date().toISOString().split('T')[0],
     hora_pago: '12:00',
@@ -381,6 +382,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
 
     setRepTargetFactura(factura);
     setRepTargetPago(pago);
+    setRepError(null);
     setRepShowBankFields(false);
     setRepFormData({
       fecha_pago: fechaIso,
@@ -434,6 +436,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
 
   // For CFDI 4.0 Timbrado (Multi-concepto + Validación estricta SAT)
   const [isTimbradoModalOpen, setIsTimbradoModalOpen] = useState(false);
+  const [timbradoError, setTimbradoError] = useState<string | null>(null);
   const [timbradoFormData, setTimbradoFormData] = useState({
     uso_cfdi: 'G03',
     regimen_fiscal: '601',
@@ -452,6 +455,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
 
   const openTimbradoModal = () => {
     if (!printData) return;
+    setTimbradoError(null);
     const cli = printData.cliente || {};
     const regimenInicial = cli.regimen_fiscal || '601';
     const rawUso = printData.uso_cfdi && printData.uso_cfdi !== 'P01' && printData.uso_cfdi !== 'CP01'
@@ -460,7 +464,8 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
     const usoInicial = isUsoCompatibleWithRegimen(rawUso, regimenInicial)
       ? rawUso
       : (getCompatibleUsosForRegimen(regimenInicial)[0]?.clave || 'S01');
-    const metodoInicial = printData.metodo_pago || 'PPD';
+    const alreadyPaid = printData.estatus === 'PAGADA';
+    const metodoInicial = printData.metodo_pago || (alreadyPaid ? 'PUE' : 'PPD');
     const formaInicial =
       metodoInicial === 'PPD'
         ? '99'
@@ -552,12 +557,16 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
 
   // Notification / Popup States
   const [notification, setNotification] = useState<{show: boolean, message: string, type: 'success'|'error'}>({show: false, message: '', type: 'success'});
+  const notifTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [favPromptOpen, setFavPromptOpen] = useState(false);
   const [favTitleInput, setFavTitleInput] = useState('');
 
   const showNotification = (message: string, type: 'success'|'error' = 'success') => {
+    if (notifTimerRef.current) clearTimeout(notifTimerRef.current);
     setNotification({show: true, message, type});
-    setTimeout(() => setNotification({show: false, message: '', type: 'success'}), 3000);
+    notifTimerRef.current = setTimeout(() => {
+      setNotification({show: false, message: '', type: 'success'});
+    }, type === 'error' ? 8000 : 3500);
   };
 
   const handleSolicitarCFDI = async (id: string) => {
@@ -843,6 +852,32 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
 
   return (
     <div className={`space-y-6 print:space-y-0 ${printMode === 'invoice' ? 'print-invoice-mode' : printMode === 'table' ? 'print-table-mode' : ''}`}>
+      {/* Global Toast Notification (siempre visible por encima de todos los modales CFDI/REP) */}
+      {notification.show && (
+        <div
+          role="alert"
+          className={`fixed top-5 left-1/2 -translate-x-1/2 z-[100] max-w-xl w-[calc(100%-2rem)] px-4 py-3 rounded-xl shadow-2xl border text-sm font-semibold flex items-start gap-2.5 animate-in slide-in-from-top-2 print:hidden ${
+            notification.type === 'success'
+              ? 'bg-emerald-600 border-emerald-500 text-white'
+              : 'bg-red-600 border-red-500 text-white'
+          }`}
+        >
+          {notification.type === 'success' ? (
+            <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+          )}
+          <span className="flex-1 leading-snug">{notification.message}</span>
+          <button
+            type="button"
+            onClick={() => setNotification({ show: false, message: '', type: 'success' })}
+            className="p-0.5 rounded hover:bg-white/20 transition-colors shrink-0 cursor-pointer"
+            aria-label="Cerrar notificación"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       <style dangerouslySetInnerHTML={{__html: `
         @media print {
           .print-invoice-mode .print-table-wrapper { display: none !important; }
@@ -1247,15 +1282,6 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in print:hidden">
           <div className={`bg-white rounded-2xl shadow-2xl w-full ${!editingId || showFavoritos ? 'max-w-5xl' : 'max-w-3xl'} p-0 animate-in zoom-in-95 duration-200 overflow-visible flex relative`}>
             
-            {/* Inline Notification Overlay */}
-            {notification.show && (
-              <div className={`absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg shadow-lg text-sm font-semibold animate-in slide-in-from-top-2 ${
-                notification.type === 'success' ? 'bg-emerald-500 text-white' : 'bg-red-500 text-white'
-              }`}>
-                {notification.message}
-              </div>
-            )}
-
             {/* Inline Prompt for Favorito */}
             {favPromptOpen && (
               <div className="absolute inset-0 bg-white/90 backdrop-blur-sm flex flex-col items-center justify-center p-6 z-40 text-center rounded-2xl animate-in fade-in">
@@ -2753,39 +2779,50 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  setTimbradoError(null);
                   if (!cfdiValidation.valid) {
-                    showNotification(cfdiValidation.errors[0] || 'Revisa los campos fiscales SAT', 'error');
+                    const msg = cfdiValidation.errors[0] || 'Revisa los campos fiscales SAT';
+                    setTimbradoError(msg);
+                    showNotification(msg, 'error');
                     return;
                   }
                   setIsLoading(true);
+                  try {
+                    const res = await timbrarFacturaCFDI(editingId!, {
+                      uso_cfdi: timbradoFormData.uso_cfdi,
+                      regimen_fiscal: timbradoFormData.regimen_fiscal,
+                      forma_pago: timbradoFormData.forma_pago,
+                      metodo_pago: timbradoFormData.metodo_pago,
+                      exportacion: timbradoFormData.exportacion,
+                      tipo_cambio: printData.es_usa ? parseFloat(timbradoFormData.tipo_cambio) || null : null,
+                      iva_incluido: timbradoFormData.iva_incluido,
+                      enviar_al_cliente: timbradoFormData.enviar_al_cliente,
+                      receptor: {
+                        rfc_taxid: timbradoFormData.receptor_rfc.trim().toUpperCase(),
+                        razon_social: timbradoFormData.receptor_razon_social.trim(),
+                        codigo_postal: timbradoFormData.receptor_cp.trim(),
+                        email: timbradoFormData.receptor_email.trim(),
+                      },
+                      items: timbradoItems,
+                    });
 
-                  const res = await timbrarFacturaCFDI(editingId!, {
-                    uso_cfdi: timbradoFormData.uso_cfdi,
-                    regimen_fiscal: timbradoFormData.regimen_fiscal,
-                    forma_pago: timbradoFormData.forma_pago,
-                    metodo_pago: timbradoFormData.metodo_pago,
-                    exportacion: timbradoFormData.exportacion,
-                    tipo_cambio: printData.es_usa ? parseFloat(timbradoFormData.tipo_cambio) || null : null,
-                    iva_incluido: timbradoFormData.iva_incluido,
-                    enviar_al_cliente: timbradoFormData.enviar_al_cliente,
-                    receptor: {
-                      rfc_taxid: timbradoFormData.receptor_rfc.trim().toUpperCase(),
-                      razon_social: timbradoFormData.receptor_razon_social.trim(),
-                      codigo_postal: timbradoFormData.receptor_cp.trim(),
-                      email: timbradoFormData.receptor_email.trim(),
-                    },
-                    items: timbradoItems,
-                  });
-
-                  setIsLoading(false);
-
-                  if (res.success) {
-                    showNotification('Factura timbrada exitosamente ante el SAT (CFDI 4.0)', 'success');
-                    setIsTimbradoModalOpen(false);
-                    setIsModalOpen(false);
-                    setEditingId(null);
-                  } else {
-                    showNotification(res.error || 'Error al timbrar factura', 'error');
+                    if (res.success) {
+                      setTimbradoError(null);
+                      showNotification('Factura timbrada exitosamente ante el SAT (CFDI 4.0)', 'success');
+                      setIsTimbradoModalOpen(false);
+                      setIsModalOpen(false);
+                      setEditingId(null);
+                    } else {
+                      const errMsg = res.error || 'Error al timbrar factura ante el SAT';
+                      setTimbradoError(errMsg);
+                      showNotification(errMsg, 'error');
+                    }
+                  } catch (err: any) {
+                    const errMsg = err?.message || 'Error de conexión al timbrar con Facturapi';
+                    setTimbradoError(errMsg);
+                    showNotification(errMsg, 'error');
+                  } finally {
+                    setIsLoading(false);
                   }
                 }}
                 className="flex-1 overflow-y-auto p-6 space-y-5"
@@ -2808,6 +2845,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     existingEstatusSat={printData.cliente?.estatus_sat}
                     existingRegimenFiscal={timbradoFormData.regimen_fiscal}
                     onExtracted={(csf: CsfResultPayload) => {
+                      setTimbradoError(null);
                       const nextReg = csf.regimen_fiscal || timbradoFormData.regimen_fiscal;
                       const compat = getCompatibleUsosForRegimen(nextReg);
                       const nextUso = isUsoCompatibleWithRegimen(timbradoFormData.uso_cfdi, nextReg)
@@ -3253,6 +3291,31 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                   </div>
                 )}
 
+                {timbradoError && (
+                  <div className="rounded-xl border-2 border-red-300 bg-red-50 p-3.5 space-y-1.5 animate-in fade-in">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="text-xs font-extrabold text-red-800 flex items-center gap-1.5">
+                        <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
+                        Rechazo al timbrar ante el SAT / Facturapi
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTimbradoError(null)}
+                        className="text-red-500 hover:text-red-700 p-0.5 cursor-pointer"
+                        aria-label="Ocultar error"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <p className="text-xs font-semibold text-red-900 leading-relaxed">{timbradoError}</p>
+                    {/c[oó]digo postal|raz[oó]n social|r[eé]gimen|rfc/i.test(timbradoError) && (
+                      <p className="text-[11px] text-red-700 bg-white/80 border border-red-200 rounded-lg px-2.5 py-1.5">
+                        <strong>Tip SAT CFDI 4.0:</strong> En Producción el SAT valida exactamente RFC, Razón Social, C.P. y Régimen contra el padrón vigente. Solicita al cliente su <strong>Constancia de Situación Fiscal actualizada</strong> y súbela en la Sección 1 para corregir los datos automáticamente.
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex gap-3 pt-2 border-t border-slate-100">
                   <button
                     type="button"
@@ -3333,33 +3396,44 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  setRepError(null);
                   setIsLoading(true);
-                  const res = await timbrarComplementoPagoREP(repTargetPago.id, {
-                    fecha_pago: repFormData.fecha_pago,
-                    hora_pago: repFormData.hora_pago,
-                    forma_pago_sat: repFormData.forma_pago_sat,
-                    monto_pagado: abonoNum,
-                    num_parcialidad: parseInt(repFormData.num_parcialidad, 10) || 1,
-                    saldo_anterior: saldoAntNum,
-                    num_operacion: repFormData.num_operacion,
-                    tipo_cambio: repTargetFactura.es_usa ? parseFloat(repFormData.tipo_cambio) || null : null,
-                    objeto_imp_dr: repFormData.objeto_imp_dr,
-                    rfc_emisor_cta_ord: repFormData.rfc_emisor_cta_ord || undefined,
-                    cta_ordenante: repFormData.cta_ordenante || undefined,
-                    cta_beneficiario: repFormData.cta_beneficiario || undefined,
-                    enviar_al_cliente: repFormData.enviar_al_cliente,
-                    email_cliente: repFormData.email_cliente,
-                  });
-                  setIsLoading(false);
-                  if (res.success) {
-                    setRepTargetPago(null);
-                    setRepTargetFactura(null);
-                    showNotification(
-                      `Complemento de Pago (REP 2.0) Parcialidad #${repFormData.num_parcialidad} timbrado y archivado en el historial de la factura.`,
-                      'success'
-                    );
-                  } else {
-                    showNotification(res.error || 'Error al timbrar el Complemento de Pago', 'error');
+                  try {
+                    const res = await timbrarComplementoPagoREP(repTargetPago.id, {
+                      fecha_pago: repFormData.fecha_pago,
+                      hora_pago: repFormData.hora_pago,
+                      forma_pago_sat: repFormData.forma_pago_sat,
+                      monto_pagado: abonoNum,
+                      num_parcialidad: parseInt(repFormData.num_parcialidad, 10) || 1,
+                      saldo_anterior: saldoAntNum,
+                      num_operacion: repFormData.num_operacion,
+                      tipo_cambio: repTargetFactura.es_usa ? parseFloat(repFormData.tipo_cambio) || null : null,
+                      objeto_imp_dr: repFormData.objeto_imp_dr,
+                      rfc_emisor_cta_ord: repFormData.rfc_emisor_cta_ord || undefined,
+                      cta_ordenante: repFormData.cta_ordenante || undefined,
+                      cta_beneficiario: repFormData.cta_beneficiario || undefined,
+                      enviar_al_cliente: repFormData.enviar_al_cliente,
+                      email_cliente: repFormData.email_cliente,
+                    });
+                    if (res.success) {
+                      setRepError(null);
+                      setRepTargetPago(null);
+                      setRepTargetFactura(null);
+                      showNotification(
+                        `Complemento de Pago (REP 2.0) Parcialidad #${repFormData.num_parcialidad} timbrado y archivado en el historial de la factura.`,
+                        'success'
+                      );
+                    } else {
+                      const errMsg = res.error || 'Error al timbrar el Complemento de Pago';
+                      setRepError(errMsg);
+                      showNotification(errMsg, 'error');
+                    }
+                  } catch (err: any) {
+                    const errMsg = err?.message || 'Error de conexión al timbrar el Complemento de Pago';
+                    setRepError(errMsg);
+                    showNotification(errMsg, 'error');
+                  } finally {
+                    setIsLoading(false);
                   }
                 }}
                 className="flex-1 overflow-y-auto p-6 space-y-5"
@@ -3577,6 +3651,26 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-xl bg-white focus:border-[#0070c0] outline-none"
                   />
                 </div>
+
+                {repError && (
+                  <div className="rounded-xl border-2 border-red-300 bg-red-50 p-3.5 space-y-1 animate-in fade-in">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="text-xs font-extrabold text-red-800 flex items-center gap-1.5">
+                        <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
+                        Rechazo al timbrar Complemento de Pago (REP 2.0)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setRepError(null)}
+                        className="text-red-500 hover:text-red-700 p-0.5 cursor-pointer"
+                        aria-label="Ocultar error"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <p className="text-xs font-semibold text-red-900 leading-relaxed">{repError}</p>
+                  </div>
+                )}
 
                 <div className="flex gap-3 pt-3 border-t border-slate-100">
                   <button
