@@ -18,7 +18,8 @@ export default async function ContablePage() {
 
   const facturasCobrar = await prisma.factura.findMany({
     where: {
-      estatus: { in: ['PENDIENTE', 'PAGADA_PARCIALMENTE', 'VENCIDA'] }
+      estatus: { in: ['PENDIENTE', 'PAGADA_PARCIALMENTE', 'VENCIDA'] },
+      NOT: { estatus_cfdi: 'CANCELADO' },
     },
     include: {
       cliente: { select: { id: true, nombre: true, empresa: true } },
@@ -74,31 +75,45 @@ export default async function ContablePage() {
     }
   });
 
-  const movimientos = dbMovimientos.map(m => ({
-    id: m.id,
-    fecha: format(m.fecha, "dd MMM yyyy", { locale: es }),
-    rawFecha: m.fecha.toISOString().split('T')[0],
-    descripcion: m.descripcion,
-    monto: m.monto,
-    monto_usd: m.monto_usd,
-    origen: m.origen,
-    tipo: (m.sentido === 'INGRESO' ? 'Ingreso' : 'Egreso') as 'Ingreso' | 'Egreso',
-    categoria: (m.sentido === 'INGRESO' ? m.categoria_ingreso : m.categoria_egreso) || '',
-    es_fiscal: m.es_fiscal,
-    linea_producto_id: m.linea_producto_id,
-    producto_servicio_id: m.producto_servicio_id,
-    proyecto_id: m.proyecto_id,
-    proyecto_nombre: m.proyecto?.nombre,
-    producto_servicio_nombre: m.producto_servicio?.nombre,
-    linea_producto_nombre: m.linea_producto?.nombre
-  }));
+  const toMxDateStr = (d: Date) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Mexico_City',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+
+  const nowMxPrefix = toMxDateStr(new Date()).slice(0, 7); // YYYY-MM actual en CDMX
+
+  const movimientos = dbMovimientos.map(m => {
+    const rawFechaMx = toMxDateStr(m.fecha);
+    const displayDate = new Date(`${rawFechaMx}T12:00:00`);
+    return {
+      id: m.id,
+      fecha: format(displayDate, "dd MMM yyyy", { locale: es }),
+      rawFecha: rawFechaMx,
+      descripcion: m.descripcion,
+      monto: m.monto,
+      monto_usd: m.monto_usd,
+      origen: m.origen,
+      tipo: (m.sentido === 'INGRESO' ? 'Ingreso' : 'Egreso') as 'Ingreso' | 'Egreso',
+      categoria: (m.sentido === 'INGRESO' ? m.categoria_ingreso : m.categoria_egreso) || '',
+      es_fiscal: m.es_fiscal,
+      linea_producto_id: m.linea_producto_id,
+      producto_servicio_id: m.producto_servicio_id,
+      proyecto_id: m.proyecto_id,
+      proyecto_nombre: m.proyecto?.nombre,
+      producto_servicio_nombre: m.producto_servicio?.nombre,
+      linea_producto_nombre: m.linea_producto?.nombre
+    };
+  });
 
   const ingresosMes = dbMovimientos
-    .filter(m => m.sentido === 'INGRESO' && new Date(m.fecha).getMonth() === new Date().getMonth())
+    .filter(m => m.sentido === 'INGRESO' && toMxDateStr(m.fecha).startsWith(nowMxPrefix))
     .reduce((acc, curr) => acc + curr.monto, 0);
 
   const egresosMes = dbMovimientos
-    .filter(m => m.sentido === 'EGRESO' && new Date(m.fecha).getMonth() === new Date().getMonth())
+    .filter(m => m.sentido === 'EGRESO' && toMxDateStr(m.fecha).startsWith(nowMxPrefix))
     .reduce((acc, curr) => acc + curr.monto, 0);
 
   const balanceTotal = dbMovimientos.reduce((acc, curr) => {

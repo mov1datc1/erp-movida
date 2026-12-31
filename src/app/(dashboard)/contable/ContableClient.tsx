@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useMemo } from "react";
-import { Plus, ArrowDownRight, ArrowUpRight, Filter, Download, MoreHorizontal, Edit, Trash2, Eye, Sparkles } from "lucide-react";
+import * as XLSX from "xlsx";
+import { Plus, ArrowDownRight, ArrowUpRight, Search, Download, MoreHorizontal, Edit, Trash2, Eye, Sparkles } from "lucide-react";
 import { MovimientoModal, MovimientoData } from "@/components/contable/MovimientoModal";
 import { DetalleMovimientoModal } from "@/components/contable/DetalleMovimientoModal";
 import { deleteMovimiento } from "./actions";
@@ -67,6 +68,8 @@ export default function ContableClient({
   
   const [anio, setAnio] = useState(new Date().getFullYear().toString());
   const [mes, setMes] = useState((new Date().getMonth() + 1).toString());
+  const [resumenTipoFilter, setResumenTipoFilter] = useState<'Todos' | 'Ingreso' | 'Egreso'>('Todos');
+  const [resumenSearch, setResumenSearch] = useState('');
 
   const years = useMemo(() => {
     const currentYear = new Date().getFullYear();
@@ -91,6 +94,65 @@ export default function ContableClient({
       filteredEgresos: fEgresos
     };
   }, [movimientos, anio, mes]);
+
+  const resumenMovimientos = useMemo(() => {
+    const q = resumenSearch.trim().toLowerCase();
+    return filteredMovimientos.filter(m => {
+      if (resumenTipoFilter !== 'Todos' && m.tipo !== resumenTipoFilter) return false;
+      if (!q) return true;
+      return [
+        m.descripcion,
+        m.categoria,
+        m.proyecto_nombre,
+        m.producto_servicio_nombre,
+        m.linea_producto_nombre,
+        m.origen,
+        m.fecha,
+      ]
+        .filter(Boolean)
+        .some(v => String(v).toLowerCase().includes(q));
+    });
+  }, [filteredMovimientos, resumenTipoFilter, resumenSearch]);
+
+  const handleExportResumenExcel = () => {
+    const wb = XLSX.utils.book_new();
+    const rows: Array<Record<string, string | number>> = resumenMovimientos.map(m => ({
+      Fecha: m.rawFecha,
+      Tipo: m.tipo,
+      Descripción: m.descripcion,
+      Categoría: m.categoria || 'Sin categoría',
+      Proyecto: m.proyecto_nombre || '',
+      'Línea / Servicio': [m.linea_producto_nombre, m.producto_servicio_nombre].filter(Boolean).join(' > '),
+      Origen: m.origen || '',
+      Fiscal: m.es_fiscal ? 'Sí' : 'No',
+      'Monto (MXN)': m.tipo === 'Ingreso' ? Number(m.monto.toFixed(2)) : -Number(m.monto.toFixed(2)),
+      'Monto Ref (USD)': m.monto_usd != null ? Number(m.monto_usd.toFixed(2)) : '',
+    }));
+
+    const totalIng = resumenMovimientos.filter(m => m.tipo === 'Ingreso').reduce((a, b) => a + b.monto, 0);
+    const totalEgr = resumenMovimientos.filter(m => m.tipo === 'Egreso').reduce((a, b) => a + b.monto, 0);
+    rows.push({
+      Fecha: '',
+      Tipo: 'TOTAL NETO',
+      Descripción: `Ingresos: ${totalIng.toFixed(2)} | Egresos: ${totalEgr.toFixed(2)}`,
+      Categoría: '',
+      Proyecto: '',
+      'Línea / Servicio': '',
+      Origen: '',
+      Fiscal: '',
+      'Monto (MXN)': Number((totalIng - totalEgr).toFixed(2)),
+      'Monto Ref (USD)': '',
+    });
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 12 }, { wch: 11 }, { wch: 46 }, { wch: 28 }, { wch: 24 },
+      { wch: 26 }, { wch: 18 }, { wch: 8 }, { wch: 16 }, { wch: 15 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, 'Movimientos');
+    const periodo = mes ? `${anio}-${mes.padStart(2, '0')}` : anio;
+    XLSX.writeFile(wb, `Movimientos_Movida_${periodo}.xlsx`);
+  };
 
   // Modals state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -323,14 +385,51 @@ export default function ContableClient({
           </div>
 
           <div className="bg-surface rounded-2xl border border-slate-100 card-shadow overflow-visible">
-            <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-slate-50/50 rounded-t-2xl">
-              <h3 className="font-bold text-text-main">Últimos Movimientos</h3>
-              <div className="flex gap-2">
-                <button className="text-text-muted hover:text-primary flex items-center gap-2 text-sm font-medium transition-colors">
-                  <Filter className="w-4 h-4" /> Filtrar
-                </button>
-                <button className="text-text-muted hover:text-primary flex items-center gap-2 text-sm font-medium transition-colors ml-4">
-                  <Download className="w-4 h-4" /> Exportar
+            <div className="p-4 border-b border-slate-100 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 bg-slate-50/50 rounded-t-2xl">
+              <div className="flex items-center gap-3">
+                <h3 className="font-bold text-text-main">Movimientos del Período</h3>
+                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-200/70 text-slate-600">
+                  {resumenMovimientos.length} {resumenMovimientos.length === 1 ? 'registro' : 'registros'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                <div className="inline-flex rounded-xl bg-white border border-slate-200 p-0.5 shadow-2xs">
+                  {(['Todos', 'Ingreso', 'Egreso'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setResumenTipoFilter(t)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                        resumenTipoFilter === t
+                          ? t === 'Ingreso'
+                            ? 'bg-emerald-600 text-white'
+                            : t === 'Egreso'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-slate-800 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {t === 'Todos' ? 'Todos' : t === 'Ingreso' ? 'Ingresos' : 'Egresos'}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative flex-1 sm:flex-initial">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={resumenSearch}
+                    onChange={(e) => setResumenSearch(e.target.value)}
+                    placeholder="Buscar descripción, categoría..."
+                    className="w-full sm:w-56 pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportResumenExcel}
+                  disabled={resumenMovimientos.length === 0}
+                  className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white px-3 py-1.5 rounded-xl flex items-center gap-1.5 text-xs font-bold transition-colors shadow-xs"
+                >
+                  <Download className="w-3.5 h-3.5" /> Exportar Excel
                 </button>
               </div>
             </div>
@@ -347,7 +446,7 @@ export default function ContableClient({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-50">
-                  {filteredMovimientos.map((mov) => (
+                  {resumenMovimientos.map((mov) => (
                     <tr key={mov.id} className="hover:bg-slate-50/80 transition-colors group">
                       <td className="py-4 px-6 text-sm text-text-muted">{mov.fecha}</td>
                       <td className="py-4 px-6">
@@ -414,9 +513,13 @@ export default function ContableClient({
                       </td>
                     </tr>
                   ))}
-                  {filteredMovimientos.length === 0 && (
+                  {resumenMovimientos.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-text-muted">No hay movimientos registrados para este período.</td>
+                      <td colSpan={6} className="py-8 text-center text-text-muted">
+                        {filteredMovimientos.length === 0
+                          ? 'No hay movimientos registrados para este período.'
+                          : 'Ningún movimiento coincide con el filtro o búsqueda actual.'}
+                      </td>
                     </tr>
                   )}
                 </tbody>

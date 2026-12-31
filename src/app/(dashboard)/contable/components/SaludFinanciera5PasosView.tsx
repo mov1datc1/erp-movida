@@ -106,8 +106,12 @@ export function SaludFinanciera5PasosView({
     let saldoPendienteCobro = 0;
 
     invoices.forEach(f => {
-      const total = f.monto_total || f.monto || 0;
-      const pagado = f.monto_pagado || 0;
+      const totalRaw = f.monto_total || f.monto || 0;
+      const pagadoRaw = f.monto_pagado || 0;
+      // Convertir facturas USA (USD) a MXN usando monto_mxn_estimado proporcional para no mezclar divisas
+      const factorMxn = f.es_usa && f.monto_mxn_estimado && totalRaw > 0 ? f.monto_mxn_estimado / totalRaw : 1;
+      const total = totalRaw * factorMxn;
+      const pagado = pagadoRaw * factorMxn;
       const saldo = Math.max(0, total - pagado);
 
       montoTotalFacturado += total;
@@ -179,11 +183,15 @@ export function SaludFinanciera5PasosView({
         cat.includes('nómina') ||
         cat.includes('nomina') ||
         cat.includes('sueldo') ||
+        cat.includes('honorario') ||
+        cat.includes('desarrollo') ||
         cat.includes('renta') ||
         cat.includes('alquiler') ||
         cat.includes('impuesto') ||
         cat.includes('sat') ||
-        cat.includes('servicio')
+        cat.includes('servicio') ||
+        cat.includes('cloud') ||
+        cat.includes('infraestructura')
       ) {
         esencialesSum += m.monto;
       } else {

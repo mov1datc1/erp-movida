@@ -18,15 +18,15 @@ export function KpiSemanalesView({ rawMovimientos, facturasPendientes, oportunid
     const start = startOfWeek(today, { weekStartsOn: 1 });
     const end = endOfWeek(today, { weekStartsOn: 1 });
     
-    // 1. Cash (Weekly Flow & Starting Balance)
+    // 1. Cash (Weekly Flow & Starting Balance — inclusive de lunes 00:00 a domingo 23:59)
     const movsBeforeWeek = rawMovimientos.filter(m => {
       const d = new Date(m.fecha);
-      return !isAfter(d, start); // Before the start of this week
+      return d.getTime() < start.getTime();
     });
     
     const movsThisWeek = rawMovimientos.filter(m => {
       const d = new Date(m.fecha);
-      return isAfter(d, start) && !isAfter(d, end);
+      return d.getTime() >= start.getTime() && d.getTime() <= end.getTime();
     });
 
     const startingIngresos = movsBeforeWeek.filter(m => m.sentido === 'INGRESO').reduce((acc, curr) => acc + curr.monto, 0);
@@ -37,22 +37,29 @@ export function KpiSemanalesView({ rawMovimientos, facturasPendientes, oportunid
     const egresosSemana = movsThisWeek.filter(m => m.sentido === 'EGRESO').reduce((acc, curr) => acc + curr.monto, 0);
     const cashNeto = saldoInicial + ingresosSemana - egresosSemana;
 
-    // 2. Margen por línea (Only ingresos linked to a line this week)
+    // 2. Ingresos por línea / categoría (incluye cobros sin linea_producto asignada)
     const lineasMap = new Map<string, { nombre: string, monto: number }>();
     movsThisWeek.forEach(m => {
-      if (m.sentido === 'INGRESO' && m.linea_producto) {
-        const linea = m.linea_producto;
-        if (!lineasMap.has(linea.id)) {
-          lineasMap.set(linea.id, { nombre: linea.nombre, monto: 0 });
+      if (m.sentido === 'INGRESO') {
+        const key = m.linea_producto?.id || `cat:${m.categoria_ingreso || 'Servicios Generales'}`;
+        const label = m.linea_producto?.nombre || m.categoria_ingreso || 'Servicios Generales';
+        if (!lineasMap.has(key)) {
+          lineasMap.set(key, { nombre: label, monto: 0 });
         }
-        lineasMap.get(linea.id)!.monto += m.monto;
+        lineasMap.get(key)!.monto += m.monto;
       }
     });
     
     const marginPorLineaData = Array.from(lineasMap.values()).sort((a, b) => b.monto - a.monto);
 
-    // 3. Cuentas por cobrar (Facturas PENDIENTE)
-    const totalPendiente = facturasPendientes.reduce((acc, curr) => acc + curr.monto_total, 0);
+    // 3. Cuentas por cobrar reales en MXN (descontando abonos parciales y convirtiendo USA USD a MXN)
+    const totalPendiente = facturasPendientes.reduce((acc, curr) => {
+      const saldoOrig = Math.max(0, Number(curr.monto_total || 0) - Number(curr.monto_pagado || 0));
+      if (curr.es_usa && curr.monto_mxn_estimado && curr.monto_total > 0) {
+        return acc + curr.monto_mxn_estimado * (saldoOrig / curr.monto_total);
+      }
+      return acc + saldoOrig;
+    }, 0);
     const totalFacturas = facturasPendientes.length;
 
     // 4. Conversión Lead (Oportunidades ganadas vs totales activas este mes)
@@ -69,7 +76,7 @@ export function KpiSemanalesView({ rawMovimientos, facturasPendientes, oportunid
   }, [rawMovimientos, facturasPendientes, oportunidadesMes]);
 
   const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
+    return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(amount);
   };
 
   return (

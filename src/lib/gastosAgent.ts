@@ -772,7 +772,10 @@ export async function conciliarComprobante(params: {
           tipo_flujo: 'OPERATIVO',
           sentido: 'INGRESO',
           origen: `${fuentePago}${comp.banco ? ` - ${comp.banco}` : ''}`,
-          categoria_ingreso: params.categoria || 'Cobranza de Clientes',
+          categoria_ingreso:
+            params.categoria && params.categoria !== 'Honorarios y Desarrollo'
+              ? params.categoria
+              : factura.categoria || 'Ventas y Servicios',
           linea_producto_id: factura.linea_producto_id || null,
           proyecto_id: params.proyectoId || factura.proyecto_id || null,
           es_fiscal: factura.requiere_cfdi || Boolean(factura.uuid_sat),
