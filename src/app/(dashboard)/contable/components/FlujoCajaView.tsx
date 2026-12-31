@@ -2,13 +2,19 @@
 
 import React, { useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { ArrowUpRight, ArrowDownRight, TrendingUp, FileSpreadsheet } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, TrendingUp, FileSpreadsheet, Landmark, Settings2 } from 'lucide-react';
 import { MovimientoFinanciero } from '@prisma/client';
+import {
+  computeCashWaterfall,
+  type AperturaEjercicio,
+} from '@/lib/fiscal/saldosInicialesUtils';
 
 interface FlujoCajaViewProps {
   movimientos: MovimientoFinanciero[];
   anio: string;
   mes: string;
+  apertura?: AperturaEjercicio | null;
+  onOpenApertura?: () => void;
 }
 
 function getMxYearMonth(dateInput: Date | string): { year: number; month: number } {
@@ -22,14 +28,35 @@ function getMxYearMonth(dateInput: Date | string): { year: number; month: number
   return { year: y, month: m };
 }
 
-export function FlujoCajaView({ movimientos, anio, mes }: FlujoCajaViewProps) {
+export function FlujoCajaView({ movimientos, anio, mes, apertura, onOpenApertura }: FlujoCajaViewProps) {
+  const waterfall = useMemo(
+    () =>
+      computeCashWaterfall({
+        movimientos,
+        apertura,
+        anio,
+        mes,
+        historicalBalanceTotal: 0,
+      }),
+    [movimientos, apertura, anio, mes]
+  );
+
   const data = useMemo(() => {
     const targetYear = parseInt(anio, 10);
     const targetMonth = mes ? parseInt(mes, 10) : null;
+    const fechaCorte = apertura?.activa ? apertura.fecha_corte : null;
 
     const filtrados = movimientos.filter((m) => {
-      const { year, month } = getMxYearMonth(m.fecha);
-      return year === targetYear && (targetMonth === null || month === targetMonth);
+      const iso = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Mexico_City',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date(m.fecha));
+      const [year, month] = iso.split('-').map(Number);
+      if (year !== targetYear) return false;
+      if (fechaCorte && iso < fechaCorte) return false;
+      return targetMonth === null || month === targetMonth;
     });
 
     const prevYear = targetMonth === null ? targetYear - 1 : targetMonth === 1 ? targetYear - 1 : targetYear;
@@ -94,9 +121,15 @@ export function FlujoCajaView({ movimientos, anio, mes }: FlujoCajaViewProps) {
       ['MOVIDA TCI — FLUJO DE DINERO', `Período: ${periodoTxt}`],
       [],
       ['Métrica', 'Monto MXN'],
+      ...(waterfall.hasActiveApertura
+        ? [['Saldo Inicial del Período (Caja Real)', waterfall.saldoInicialPeriodo]]
+        : []),
       ['Ingresos del Período', data.totalIngresos],
       ['Egresos del Período', data.totalEgresos],
       ['Balance Neto del Período', data.balance],
+      ...(waterfall.hasActiveApertura
+        ? [['Saldo Final en Caja (Cierre Período)', waterfall.saldoFinalPeriodo]]
+        : []),
       ['Balance Período Anterior', data.balanceAnterior],
       ['Variación', data.diferencia],
       [],
@@ -114,16 +147,80 @@ export function FlujoCajaView({ movimientos, anio, mes }: FlujoCajaViewProps) {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
-      <div className="flex justify-end print:hidden">
-        <button
-          type="button"
-          onClick={handleExportExcel}
-          className="px-3.5 py-2 bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-700 hover:text-emerald-800 rounded-xl text-xs font-bold transition-colors shadow-sm inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-          Exportar Flujo (.xlsx)
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
+        {waterfall.hasActiveApertura ? (
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-bold text-[#00015c]">
+            <Landmark className="w-3.5 h-3.5 text-[#0070c0]" />
+            <span>
+              Apertura {anio} activa desde {waterfall.fechaCorte} · Caja inicial: {formatCurrency(waterfall.aperturaTotalMxn)}
+            </span>
+            {onOpenApertura && (
+              <button
+                type="button"
+                onClick={onOpenApertura}
+                className="ml-1 underline text-[#0070c0] hover:text-[#00015c]"
+              >
+                Ajustar
+              </button>
+            )}
+          </div>
+        ) : (
+          <div />
+        )}
+        <div className="flex items-center gap-2">
+          {!waterfall.hasActiveApertura && onOpenApertura && (
+            <button
+              type="button"
+              onClick={onOpenApertura}
+              className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[#00015c] rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-[#0070c0]" />
+              Configurar Saldo Inicial {anio}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="px-3.5 py-2 bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-700 hover:text-emerald-800 rounded-xl text-xs font-bold transition-colors shadow-sm inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+            Exportar Flujo (.xlsx)
+          </button>
+        </div>
       </div>
+
+      {/* Cascada Real de Tesorería cuando hay Saldo Inicial activo */}
+      {waterfall.hasActiveApertura && (
+        <div className="bg-gradient-to-r from-[#00015c] via-[#081b7c] to-[#0070c0] rounded-2xl p-5 text-white shadow-lg">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-blue-200 flex items-center gap-1.5">
+              <Landmark className="w-4 h-4" />
+              Cascada de Caja Real ({mes ? `Mes ${mes}/${anio}` : `Ejercicio ${anio}`})
+            </p>
+            <span className="text-[11px] text-blue-100/90">
+              Saldo Inicial + Entradas − Salidas = Caja Final
+            </span>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white/10 rounded-xl p-3.5 border border-white/15">
+              <p className="text-[11px] font-semibold text-blue-200">Saldo Inicial del Período</p>
+              <p className="text-xl font-black mt-1">{formatCurrency(waterfall.saldoInicialPeriodo)}</p>
+            </div>
+            <div className="bg-emerald-500/20 rounded-xl p-3.5 border border-emerald-300/25">
+              <p className="text-[11px] font-semibold text-emerald-200">+ Entradas del Período</p>
+              <p className="text-xl font-black text-emerald-100 mt-1">+{formatCurrency(data.totalIngresos)}</p>
+            </div>
+            <div className="bg-rose-500/20 rounded-xl p-3.5 border border-rose-300/25">
+              <p className="text-[11px] font-semibold text-rose-200">− Salidas del Período</p>
+              <p className="text-xl font-black text-rose-100 mt-1">−{formatCurrency(data.totalEgresos)}</p>
+            </div>
+            <div className="bg-white rounded-xl p-3.5 text-[#00015c] shadow-sm">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#0070c0]">= Saldo Final en Caja</p>
+              <p className="text-xl font-black mt-1">{formatCurrency(waterfall.saldoFinalPeriodo)}</p>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <div className="bg-gradient-to-br from-emerald-500 via-emerald-400 to-emerald-600 p-6 rounded-2xl shadow-lg border border-emerald-300/40">

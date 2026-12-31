@@ -33,9 +33,17 @@ import {
   Check,
   Receipt,
   FileCheck,
-  TrendingDown
+  TrendingDown,
+  Landmark,
+  Settings2
 } from 'lucide-react';
 import { startOfWeek, addWeeks, isWithinInterval, parseISO } from 'date-fns';
+import {
+  calcAperturaBreakdown,
+  TIPO_CUENTA_META,
+  type AperturaEjercicio,
+  type TipoCuentaCaja,
+} from '@/lib/fiscal/saldosInicialesUtils';
 
 interface Movimiento {
   id: string;
@@ -57,6 +65,9 @@ interface Props {
   cuentasPorPagar?: any[];
   rawMovimientos?: any[];
   proyectos?: any[];
+  apertura?: AperturaEjercicio | null;
+  anio?: string;
+  onOpenApertura?: () => void;
 }
 
 export function SaludFinanciera5PasosView({
@@ -67,8 +78,12 @@ export function SaludFinanciera5PasosView({
   facturasPendientes = [],
   facturasCobrar = [],
   cuentasPorPagar = [],
-  proyectos = []
+  proyectos = [],
+  apertura = null,
+  anio,
+  onOpenApertura,
 }: Props) {
+  const aperturaBreakdown = useMemo(() => calcAperturaBreakdown(apertura), [apertura]);
   const [pasoActivo, setPasoActivo] = useState<1 | 2 | 3 | 4 | 5 | 'decision_engine'>('decision_engine');
 
   // -------------------------------------------------------------
@@ -369,14 +384,45 @@ export function SaludFinanciera5PasosView({
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 px-3 py-1 bg-white/10 backdrop-blur-md rounded-full text-xs font-medium text-blue-100 border border-white/10">
               <Brain className="w-3.5 h-3.5 text-blue-300" />
-              <span>Inteligencia de Caja Integrada (Cobrar + Pagar + Movimientos)</span>
+              <span>
+                {apertura?.activa
+                  ? `Caja Real Activa · Apertura ${apertura.anio} (Corte ${apertura.fecha_corte})`
+                  : 'Inteligencia de Caja Integrada (Cobrar + Pagar + Movimientos)'}
+              </span>
             </div>
             <h2 className="text-2xl md:text-3xl font-bold tracking-tight">
               Salud Financiera &amp; Evaluador de Decisiones
             </h2>
             <p className="text-blue-100/90 text-sm max-w-2xl leading-relaxed">
-              Integrado con facturas por cobrar (incluyendo pagos parciales), cuentas por pagar a proveedores y fechas reales de vencimiento.
+              {apertura?.activa
+                ? `Runway y evaluador calculados sobre tu Caja Real actual (${formatCurrency(balanceTotal)}) a partir del arqueo inicial de ${formatCurrency(aperturaBreakdown.totalMxn)} + cobros y pagos del ejercicio.`
+                : 'Integrado con facturas por cobrar (incluyendo pagos parciales), cuentas por pagar a proveedores y fechas reales de vencimiento.'}
             </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {apertura?.activa &&
+                (Object.entries(aperturaBreakdown.porTipo) as Array<[TipoCuentaCaja, number]>)
+                  .filter(([, v]) => v > 0)
+                  .map(([tipo, val]) => (
+                    <span
+                      key={tipo}
+                      className="px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[11px] font-semibold text-blue-100"
+                    >
+                      {TIPO_CUENTA_META[tipo].shortLabel}: {formatCurrency(val)}
+                    </span>
+                  ))}
+              {onOpenApertura && (
+                <button
+                  type="button"
+                  onClick={onOpenApertura}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-bold text-white transition-colors"
+                >
+                  {apertura?.activa ? <Landmark className="w-3.5 h-3.5" /> : <Settings2 className="w-3.5 h-3.5" />}
+                  {apertura?.activa
+                    ? `Ajustar Saldos Iniciales ${apertura.anio}`
+                    : `Configurar Caja Inicial ${anio && Number(anio) >= 2027 ? anio : '2027'}`}
+                </button>
+              )}
+            </div>
           </div>
 
           {/* RUNWAY GAUGE BADGE */}

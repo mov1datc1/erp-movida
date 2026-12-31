@@ -3,12 +3,13 @@ import ContableClient from "./ContableClient";
 import { format } from "date-fns";
 import { es } from "date-fns/locale";
 import { getGastosStore } from "@/lib/gastosAgent";
+import { getSaldosInicialesStore } from "@/lib/fiscal/saldosInicialesServer";
 
 export const dynamic = 'force-dynamic';
 
 export default async function ContablePage() {
   const dbMovimientos = await prisma.movimientoFinanciero.findMany({
-    include: { 
+    include: {
       linea_producto: true,
       producto_servicio: true,
       proyecto: true,
@@ -135,13 +136,16 @@ export default async function ContablePage() {
     select: { id: true, nombre: true, codigo: true }
   });
 
-  const gastosStore = await getGastosStore();
+  const [gastosStore, saldosInicialesStore] = await Promise.all([
+    getGastosStore(),
+    getSaldosInicialesStore(),
+  ]);
 
   return (
-    <ContableClient  
-      movimientos={movimientos} 
-      ingresosMes={ingresosMes} 
-      egresosMes={egresosMes} 
+    <ContableClient
+      movimientos={movimientos}
+      ingresosMes={ingresosMes}
+      egresosMes={egresosMes}
       balanceTotal={balanceTotal}
       rawMovimientos={dbMovimientos}
       facturasPendientes={facturasCobrar}
@@ -152,6 +156,7 @@ export default async function ContablePage() {
       lineasProducto={lineasProducto}
       proyectos={proyectos}
       gastosStore={gastosStore}
+      saldosInicialesStore={saldosInicialesStore}
     />
   );
 }

@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import * as XLSX from "xlsx";
-import { Plus, ArrowDownRight, ArrowUpRight, Search, Download, MoreHorizontal, Edit, Trash2, Eye, Sparkles } from "lucide-react";
+import { Plus, ArrowDownRight, ArrowUpRight, Search, Download, MoreHorizontal, Edit, Trash2, Eye, Sparkles, Landmark, Settings2 } from "lucide-react";
 import { MovimientoModal, MovimientoData } from "@/components/contable/MovimientoModal";
 import { DetalleMovimientoModal } from "@/components/contable/DetalleMovimientoModal";
 import { deleteMovimiento } from "./actions";
@@ -11,8 +11,15 @@ import { EstadoResultadosView } from "./components/EstadoResultadosView";
 import { KpiSemanalesView } from "./components/KpiSemanalesView";
 import { SaludFinanciera5PasosView } from "./components/SaludFinanciera5PasosView";
 import AgenteGastosWhatsAppView from "./components/AgenteGastosWhatsAppView";
+import { AperturaCajaModal } from "./components/AperturaCajaModal";
+import {
+  calcAperturaBreakdown,
+  computeCashWaterfall,
+  TIPO_CUENTA_META,
+  type SaldosInicialesStore,
+  type TipoCuentaCaja,
+} from "@/lib/fiscal/saldosInicialesUtils";
 import { GastosBuzonStore } from "@/types/gastosAgent";
-import { MovimientoFinanciero } from "@prisma/client";
 
 type Movimiento = {
   id: string;
@@ -49,6 +56,7 @@ interface ContableClientProps {
   lineasProducto?: any[];
   proyectos?: any[];
   gastosStore?: GastosBuzonStore;
+  saldosInicialesStore?: SaldosInicialesStore;
 }
 
 export default function ContableClient({
@@ -65,26 +73,57 @@ export default function ContableClient({
   lineasProducto = [],
   proyectos = [],
   gastosStore = { comprobantes: [] },
+  saldosInicialesStore = { ejercicios: {} },
 }: ContableClientProps) {
   const [activeTab, setActiveTab] = useState<'salud' | 'kpis' | 'resumen' | 'flujo' | 'resultados' | 'gastos-ia'>('salud');
-  
+
   const [anio, setAnio] = useState(new Date().getFullYear().toString());
   const [mes, setMes] = useState((new Date().getMonth() + 1).toString());
   const [resumenTipoFilter, setResumenTipoFilter] = useState<'Todos' | 'Ingreso' | 'Egreso'>('Todos');
   const [resumenSearch, setResumenSearch] = useState('');
+  const [aperturaStore, setAperturaStore] = useState<SaldosInicialesStore>(saldosInicialesStore);
+  const [isAperturaModalOpen, setIsAperturaModalOpen] = useState(false);
+
+  useEffect(() => {
+    setAperturaStore(saldosInicialesStore);
+  }, [saldosInicialesStore]);
 
   const years = useMemo(() => {
     const currentYear = new Date().getFullYear();
-    return Array.from({ length: 5 }, (_, i) => (currentYear - i).toString());
+    // Incluir el año entrante (ej. 2027) para configurar y previsualizar el setup anual desde diciembre
+    return Array.from({ length: 6 }, (_, i) => (currentYear + 1 - i).toString());
   }, []);
 
+  const activeApertura = aperturaStore.ejercicios[anio] || null;
+  const aperturaBreakdown = useMemo(
+    () => calcAperturaBreakdown(activeApertura),
+    [activeApertura]
+  );
+
+  const cashWaterfall = useMemo(
+    () =>
+      computeCashWaterfall({
+        movimientos,
+        apertura: activeApertura,
+        anio,
+        mes,
+        historicalBalanceTotal: balanceTotal,
+      }),
+    [movimientos, activeApertura, anio, mes, balanceTotal]
+  );
+
+  const effectiveBalanceTotal = cashWaterfall.cajaAcumuladaEjercicio;
+
   const { filteredMovimientos, filteredIngresos, filteredEgresos } = useMemo(() => {
+    const fechaCorte = activeApertura?.activa ? activeApertura.fecha_corte : null;
     const filtered = movimientos.filter(m => {
       // m.rawFecha format is 'YYYY-MM-DD'
       const [y, mStr] = m.rawFecha.split('-');
       const yearMatch = y === anio;
+      if (!yearMatch) return false;
+      if (fechaCorte && m.rawFecha < fechaCorte) return false;
       const monthMatch = mes === '' || parseInt(mStr, 10).toString() === mes;
-      return yearMatch && monthMatch;
+      return monthMatch;
     });
 
     const fIngresos = filtered.filter(m => m.tipo === 'Ingreso').reduce((acc, curr) => acc + curr.monto, 0);
@@ -95,7 +134,7 @@ export default function ContableClient({
       filteredIngresos: fIngresos,
       filteredEgresos: fEgresos
     };
-  }, [movimientos, anio, mes]);
+  }, [movimientos, anio, mes, activeApertura]);
 
   const resumenMovimientos = useMemo(() => {
     const q = resumenSearch.trim().toLowerCase();
@@ -161,7 +200,7 @@ export default function ContableClient({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalType, setModalType] = useState<'Ingreso' | 'Egreso' | null>(null);
   const [editingData, setEditingData] = useState<MovimientoData | null>(null);
-  
+
   const [isDetalleOpen, setIsDetalleOpen] = useState(false);
   const [detalleData, setDetalleData] = useState<MovimientoData | null>(null);
 
@@ -233,14 +272,28 @@ export default function ContableClient({
           <h1 className="text-3xl font-bold text-primary tracking-tight">Finanzas y Contabilidad</h1>
           <p className="text-text-muted mt-1">Control de ingresos, egresos y reportes financieros.</p>
         </div>
-        <div className="flex gap-3">
-          <button 
+        <div className="flex flex-wrap gap-2.5">
+          <button
+            type="button"
+            onClick={() => setIsAperturaModalOpen(true)}
+            className={`px-4 py-2 rounded-xl flex items-center gap-2 transition-colors font-bold text-sm shadow-sm border ${
+              cashWaterfall.hasActiveApertura
+                ? 'bg-indigo-50 hover:bg-indigo-100 text-[#00015c] border-indigo-200'
+                : 'bg-white hover:bg-slate-50 text-[#00015c] border-slate-200'
+            }`}
+          >
+            <Landmark className="w-4 h-4 text-[#0070c0]" />
+            {cashWaterfall.hasActiveApertura
+              ? `Apertura ${anio} ✓`
+              : `Setup Caja ${Number(anio) < 2027 ? '2027' : anio}`}
+          </button>
+          <button
             onClick={() => handleOpenModal('Ingreso')}
             className="bg-success hover:bg-emerald-600 text-white px-4 py-2 rounded-xl flex items-center gap-2 transition-colors font-medium shadow-sm"
           >
             <Plus className="w-5 h-5" /> Ingreso
           </button>
-          <button 
+          <button
             onClick={() => handleOpenModal('Egreso')}
             className="bg-danger hover:bg-red-600 text-white px-4 py-2 rounded-xl flex items-center gap-2 transition-colors font-medium shadow-sm"
           >
@@ -254,11 +307,10 @@ export default function ContableClient({
         <div className="flex">
           <button
             onClick={() => setActiveTab('salud')}
-            className={`px-5 py-3 text-sm font-extrabold border-b-2 transition-colors flex items-center gap-2 ${
-              activeTab === 'salud'
-                ? 'border-indigo-600 text-indigo-700 bg-indigo-50/60 rounded-t-xl'
-                : 'border-transparent text-slate-600 hover:text-indigo-600 hover:border-slate-300'
-            }`}
+            className={`px-5 py-3 text-sm font-extrabold border-b-2 transition-colors flex items-center gap-2 ${activeTab === 'salud'
+              ? 'border-indigo-600 text-indigo-700 bg-indigo-50/60 rounded-t-xl'
+              : 'border-transparent text-slate-600 hover:text-indigo-600 hover:border-slate-300'
+              }`}
           >
             <span className="px-2 py-0.5 text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-full">
               Método 5 Pasos
@@ -267,43 +319,38 @@ export default function ContableClient({
           </button>
           <button
             onClick={() => setActiveTab('resumen')}
-            className={`px-5 py-3 text-sm font-medium border-b-2 transition-colors ${
-              activeTab === 'resumen' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
-            }`}
+            className={`px-5 py-3 text-sm font-medium border-b-2 transition-colors ${activeTab === 'resumen' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+              }`}
           >
             Resumen
           </button>
           <button
             onClick={() => setActiveTab('flujo')}
-            className={`px-5 py-3 text-sm font-medium border-b-2 transition-colors ${
-              activeTab === 'flujo' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
-            }`}
+            className={`px-5 py-3 text-sm font-medium border-b-2 transition-colors ${activeTab === 'flujo' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+              }`}
           >
             Flujo de Dinero
           </button>
           <button
             onClick={() => setActiveTab('resultados')}
-            className={`px-5 py-3 text-sm font-medium border-b-2 transition-colors ${
-              activeTab === 'resultados' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
-            }`}
+            className={`px-5 py-3 text-sm font-medium border-b-2 transition-colors ${activeTab === 'resultados' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+              }`}
           >
             Estado de Resultados
           </button>
           <button
             onClick={() => setActiveTab('kpis')}
-            className={`px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
-              activeTab === 'kpis' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
-            }`}
+            className={`px-5 py-3 text-sm font-bold border-b-2 transition-colors ${activeTab === 'kpis' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+              }`}
           >
             KPIs Semanales
           </button>
           <button
             onClick={() => setActiveTab('gastos-ia')}
-            className={`px-4 py-3 text-sm font-extrabold border-b-2 transition-colors flex items-center gap-2 ${
-              activeTab === 'gastos-ia'
-                ? 'border-emerald-600 text-emerald-700 bg-emerald-50/60 rounded-t-xl'
-                : 'border-transparent text-slate-600 hover:text-emerald-600 hover:border-slate-300'
-            }`}
+            className={`px-4 py-3 text-sm font-extrabold border-b-2 transition-colors flex items-center gap-2 ${activeTab === 'gastos-ia'
+              ? 'border-emerald-600 text-emerald-700 bg-emerald-50/60 rounded-t-xl'
+              : 'border-transparent text-slate-600 hover:text-emerald-600 hover:border-slate-300'
+              }`}
           >
             <span className="px-2 py-0.5 text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-emerald-600 to-teal-600 text-white rounded-full flex items-center gap-1 shadow-xs">
               <Sparkles className="w-2.5 h-2.5" /> Buzón WhatsApp
@@ -311,7 +358,7 @@ export default function ContableClient({
             Gastos & Conciliación (A20)
           </button>
         </div>
-        
+
         {/* Global Filters (solo para pestañas de reportes mensuales; Buzón A20 tiene su propio filtro completo de fechas) */}
         {activeTab !== 'gastos-ia' && (
           <div className="flex gap-3 pb-2 md:pb-3 px-2 md:px-0">
@@ -349,7 +396,7 @@ export default function ContableClient({
       {activeTab === 'salud' && (
         <SaludFinanciera5PasosView
           movimientos={filteredMovimientos}
-          balanceTotal={balanceTotal}
+          balanceTotal={effectiveBalanceTotal}
           ingresosMes={filteredIngresos}
           egresosMes={filteredEgresos}
           facturasPendientes={facturasCobrar.length > 0 ? facturasCobrar : facturasPendientes}
@@ -357,15 +404,80 @@ export default function ContableClient({
           cuentasPorPagar={cuentasPorPagar}
           rawMovimientos={rawMovimientos}
           proyectos={proyectos}
+          apertura={activeApertura}
+          anio={anio}
+          onOpenApertura={() => setIsAperturaModalOpen(true)}
         />
       )}
 
       {activeTab === 'resumen' && (
         <div className="space-y-6 animate-in fade-in duration-300">
+          {!cashWaterfall.hasActiveApertura && Number(anio) >= 2027 && (
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-[#00015c]/5 via-sky-50 to-indigo-50 border border-indigo-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <span className="p-2 rounded-xl bg-[#00015c] text-white shrink-0">
+                  <Landmark className="w-4 h-4" />
+                </span>
+                <div>
+                  <p className="text-sm font-extrabold text-[#00015c]">
+                    ¿Arrancamos {anio} con caja real?
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    Registra aquí el saldo inicial real de tu cuenta México Fiscal, caja USA (socio), PayPal y Mercado Pago para que {anio} arranque limpio sin arrastrar desfases de 2026.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAperturaModalOpen(true)}
+                className="px-4 py-2 rounded-xl bg-[#00015c] hover:bg-[#0070c0] text-white text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition-colors shadow-xs"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                Configurar Apertura {anio}
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             <div className="bg-surface p-6 rounded-2xl border border-slate-100 card-shadow">
-              <p className="text-sm font-medium text-text-muted">Balance Total</p>
-              <h3 className="text-3xl font-bold text-text-main mt-2">{formatCurrency(balanceTotal)}</h3>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-medium text-text-muted">
+                  {cashWaterfall.hasActiveApertura ? `Balance Real en Caja (${anio})` : 'Balance Total Histórico'}
+                </p>
+                {cashWaterfall.hasActiveApertura && (
+                  <button
+                    type="button"
+                    onClick={() => setIsAperturaModalOpen(true)}
+                    className="text-[11px] font-bold text-[#0070c0] hover:underline"
+                  >
+                    Editar apertura
+                  </button>
+                )}
+              </div>
+              <h3 className="text-3xl font-bold text-text-main mt-2">{formatCurrency(effectiveBalanceTotal)}</h3>
+              {cashWaterfall.hasActiveApertura && (
+                <div className="mt-3 pt-2.5 border-t border-slate-100 space-y-1.5">
+                  <p className="text-[11px] text-slate-500 font-medium">
+                    Apertura ({cashWaterfall.fechaCorte}): <strong className="text-slate-700">{formatCurrency(cashWaterfall.aperturaTotalMxn)}</strong> · Flujo {anio}:{' '}
+                    <strong className={cashWaterfall.flujoNetoEjercicio >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
+                      {cashWaterfall.flujoNetoEjercicio >= 0 ? '+' : ''}
+                      {formatCurrency(cashWaterfall.flujoNetoEjercicio)}
+                    </strong>
+                  </p>
+                  <div className="flex flex-wrap gap-1">
+                    {(Object.entries(aperturaBreakdown.porTipo) as Array<[TipoCuentaCaja, number]>)
+                      .filter(([, v]) => v > 0)
+                      .map(([tipo, val]) => (
+                        <span
+                          key={tipo}
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${TIPO_CUENTA_META[tipo].badgeClass}`}
+                        >
+                          {TIPO_CUENTA_META[tipo].shortLabel}: {formatCurrency(val)}
+                        </span>
+                      ))}
+                  </div>
+                </div>
+              )}
             </div>
             <div className="bg-surface p-6 rounded-2xl border border-slate-100 card-shadow flex gap-4">
               <div className="p-3 bg-success/10 text-success rounded-xl h-fit">
@@ -402,15 +514,14 @@ export default function ContableClient({
                       key={t}
                       type="button"
                       onClick={() => setResumenTipoFilter(t)}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
-                        resumenTipoFilter === t
-                          ? t === 'Ingreso'
-                            ? 'bg-emerald-600 text-white'
-                            : t === 'Egreso'
-                              ? 'bg-rose-600 text-white'
-                              : 'bg-slate-800 text-white'
-                          : 'text-slate-600 hover:bg-slate-100'
-                      }`}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${resumenTipoFilter === t
+                        ? t === 'Ingreso'
+                          ? 'bg-emerald-600 text-white'
+                          : t === 'Egreso'
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-slate-800 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                        }`}
                     >
                       {t === 'Todos' ? 'Todos' : t === 'Ingreso' ? 'Ingresos' : 'Egresos'}
                     </button>
@@ -484,7 +595,7 @@ export default function ContableClient({
                         </span>
                       </td>
                       <td className="py-4 px-6 text-center relative">
-                        <button 
+                        <button
                           onClick={() => setActiveMenuId(activeMenuId === mov.id ? null : mov.id)}
                           className="p-1 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors"
                         >
@@ -496,21 +607,21 @@ export default function ContableClient({
                           <div className="absolute right-8 top-10 w-40 bg-white rounded-xl shadow-xl border border-slate-100 z-10 py-1 overflow-hidden animate-in fade-in slide-in-from-top-2">
                             {/* Backdrop para cerrar el menú si se hace click fuera (simplificado) */}
                             <div className="fixed inset-0 z-[-1]" onClick={() => setActiveMenuId(null)} />
-                            
-                            <button 
+
+                            <button
                               onClick={() => handleDetail(mov)}
                               className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2"
                             >
                               <Eye className="w-4 h-4 text-slate-400" /> Detalle
                             </button>
-                            <button 
+                            <button
                               onClick={() => handleEdit(mov)}
                               className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2"
                             >
                               <Edit className="w-4 h-4 text-slate-400" /> Editar
                             </button>
                             <div className="h-px bg-slate-100 my-1" />
-                            <button 
+                            <button
                               onClick={() => handleDelete(mov.id)}
                               className="w-full text-left px-4 py-2 text-sm text-danger hover:bg-danger/5 flex items-center gap-2"
                             >
@@ -538,7 +649,13 @@ export default function ContableClient({
       )}
 
       {activeTab === 'flujo' && (
-        <FlujoCajaView movimientos={rawMovimientos} anio={anio} mes={mes} />
+        <FlujoCajaView
+          movimientos={rawMovimientos}
+          anio={anio}
+          mes={mes}
+          apertura={activeApertura}
+          onOpenApertura={() => setIsAperturaModalOpen(true)}
+        />
       )}
 
       {activeTab === 'resultados' && (
@@ -546,15 +663,15 @@ export default function ContableClient({
       )}
 
       {activeTab === 'kpis' && (
-        <KpiSemanalesView 
-          rawMovimientos={rawMovimientos} 
-          facturasPendientes={facturasPendientes} 
-          oportunidadesMes={oportunidadesMes} 
+        <KpiSemanalesView
+          rawMovimientos={rawMovimientos}
+          facturasPendientes={facturasPendientes}
+          oportunidadesMes={oportunidadesMes}
         />
       )}
 
       {activeTab === 'gastos-ia' && (
-        <AgenteGastosWhatsAppView 
+        <AgenteGastosWhatsAppView
           initialStore={gastosStore}
           cuentasPorPagar={cuentasPorPagar}
           proveedores={proveedores}
@@ -563,7 +680,7 @@ export default function ContableClient({
         />
       )}
 
-      <MovimientoModal 
+      <MovimientoModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         initialType={modalType || undefined}
@@ -576,6 +693,20 @@ export default function ContableClient({
         isOpen={isDetalleOpen}
         onClose={() => setIsDetalleOpen(false)}
         data={detalleData}
+      />
+
+      <AperturaCajaModal
+        isOpen={isAperturaModalOpen}
+        onClose={() => setIsAperturaModalOpen(false)}
+        defaultAnio={Number(anio) < 2027 && !aperturaStore.ejercicios['2027']?.activa ? 2027 : Number(anio)}
+        store={aperturaStore}
+        onSaved={(nextStore, savedAnio) => {
+          setAperturaStore(nextStore);
+          setAnio(String(savedAnio));
+          if (savedAnio > new Date().getFullYear()) {
+            setMes('1');
+          }
+        }}
       />
     </div>
   );
