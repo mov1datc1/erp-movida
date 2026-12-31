@@ -429,6 +429,14 @@ model Factura {
   metodo_pago       MetodoPagoCFDI? // PUE o PPD
   uso_cfdi          String?       // G03, P01, etc.
 
+  // Cancelación oficial SAT CFDI 4.0 (Facturapi)
+  cancelacion_estatus          String?   // accepted | pending | verifying | rejected | expired
+  cancelacion_motivo           String?   // 01 | 02 | 03 | 04
+  cancelacion_sustitucion_uuid String?   // UUID de factura sustituta (si motivo = 01)
+  fecha_cancelacion            DateTime?
+  url_acuse_cancelacion_pdf    String?
+  url_acuse_cancelacion_xml    String?
+
   cliente_id String
   cliente    Cliente @relation(fields: [cliente_id], references: [id], onDelete: Cascade)
 
@@ -611,6 +619,10 @@ model PagoParcial {
   fecha_timbrado_complemento DateTime?
   url_pdf_complemento        String?
   url_xml_complemento        String?
+  complemento_cancelado           Boolean   @default(false)
+  complemento_cancelacion_estatus String?
+  url_acuse_rep_pdf               String?
+  url_acuse_rep_xml               String?
 
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt

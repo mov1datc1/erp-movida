@@ -184,9 +184,19 @@ export async function updatePrefactura(id: string, data: { cliente_id: string, m
 
 export async function eliminarFactura(id: string) {
   try {
-    // Verificar si tiene pagos
     const factura = await prisma.factura.findUnique({ where: { id } });
-    if (factura && factura.monto_pagado && factura.monto_pagado > 0) {
+    if (!factura) {
+      return { success: false, error: 'Factura no encontrada.' };
+    }
+    // Bloqueo fiscal obligatorio: un CFDI timbrado ante el SAT NO puede borrarse de la base de datos
+    if (factura.uuid_sat || factura.facturapi_id || factura.estatus_cfdi === 'FACTURADO' || factura.estatus_cfdi === 'CANCELADO') {
+      return {
+        success: false,
+        error:
+          'Esta factura ya fue timbrada ante el SAT (CFDI 4.0) y NO puede eliminarse. Abre su "Expediente Fiscal" y usa "Cancelar ante el SAT" para solicitar su cancelación oficial y descargar el Acuse.',
+      };
+    }
+    if (factura.monto_pagado && factura.monto_pagado > 0) {
       return { success: false, error: 'No se puede eliminar una factura que ya tiene pagos registrados.' };
     }
     await prisma.factura.delete({ where: { id } });
@@ -869,8 +879,8 @@ export async function timbrarComplementoPagoREP(pagoId: string, repData: Timbrad
     }
 
     const factura = pago.factura;
-    if (pago.uuid_complemento || pago.complemento_id) {
-      return { success: false, error: 'Este abono ya tiene un Complemento de Pago (REP 2.0) timbrado.' };
+    if ((pago.uuid_complemento || pago.complemento_id) && !pago.complemento_cancelado) {
+      return { success: false, error: 'Este abono ya tiene un Complemento de Pago (REP 2.0) timbrado vigente.' };
     }
     if (factura.metodo_pago !== 'PPD') {
       return { success: false, error: 'Solo las facturas timbradas con Método de Pago PPD llevan Complemento de Pago (REP).' };
@@ -1093,6 +1103,8 @@ export async function timbrarComplementoPagoREP(pagoId: string, repData: Timbrad
         fecha_timbrado_complemento: new Date(),
         url_pdf_complemento: urlPdf,
         url_xml_complemento: urlXml,
+        complemento_cancelado: false,
+        complemento_cancelacion_estatus: null,
       },
     });
 
@@ -1157,6 +1169,420 @@ export async function reenviarComplementoPagoREP(pagoId: string, emailOverride?:
   } catch (error: any) {
     console.error('Error reenviando REP:', error);
     return { success: false, error: error?.message || 'No se pudo reenviar el Complemento de Pago' };
+  }
+}
+
+export async function reenviarFacturaCFDI(facturaId: string, emailOverride?: string) {
+  try {
+    const factura = await prisma.factura.findUnique({
+      where: { id: facturaId },
+      include: { cliente: true },
+    });
+    if (!factura?.facturapi_id) {
+      return { success: false, error: 'Esta factura no tiene un CFDI timbrado en Facturapi.' };
+    }
+    const email = (emailOverride || factura.cliente?.email || '').trim();
+    if (!email) {
+      return { success: false, error: 'El cliente no tiene correo electrónico configurado.' };
+    }
+    const { getFacturapiClient } = await import('@/lib/facturapi');
+    const facturapi = await getFacturapiClient();
+    await facturapi.invoices.sendByEmail(factura.facturapi_id, { email });
+    return { success: true, email };
+  } catch (error: any) {
+    console.error('Error reenviando CFDI:', error);
+    return { success: false, error: error?.message || 'No se pudo reenviar el CFDI por correo' };
+  }
+}
+
+async function archiveCancellationReceipts(params: {
+  facturapi: any;
+  facturapiId: string;
+  filePrefix: string;
+}): Promise<{ pdfUrl: string | null; xmlUrl: string | null }> {
+  const { uploadFiscalDocument } = await import('@/lib/fiscal/storageHelper');
+  const streamToBuffer = async (stream: any): Promise<Buffer | null> => {
+    if (!stream) return null;
+    if (Buffer.isBuffer(stream)) return stream;
+    if (typeof stream[Symbol.asyncIterator] === 'function') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      return Buffer.concat(chunks);
+    }
+    return null;
+  };
+
+  let pdfUrl: string | null = null;
+  let xmlUrl: string | null = null;
+  const monthStr = new Date().toISOString().slice(0, 7);
+
+  try {
+    const [pdfStream, xmlStream] = await Promise.all([
+      params.facturapi.invoices.downloadCancellationReceiptPdf(params.facturapiId).catch(() => null),
+      params.facturapi.invoices.downloadCancellationReceiptXml(params.facturapiId).catch(() => null),
+    ]);
+    const [pdfBuf, xmlBuf] = await Promise.all([streamToBuffer(pdfStream), streamToBuffer(xmlStream)]);
+    const [storedPdf, storedXml] = await Promise.all([
+      pdfBuf
+        ? uploadFiscalDocument({
+            folder: 'acuses',
+            monthStr,
+            fileName: `${params.filePrefix}.pdf`,
+            content: pdfBuf,
+            contentType: 'application/pdf',
+          })
+        : Promise.resolve(null),
+      xmlBuf
+        ? uploadFiscalDocument({
+            folder: 'acuses',
+            monthStr,
+            fileName: `${params.filePrefix}.xml`,
+            content: xmlBuf,
+            contentType: 'application/xml',
+          })
+        : Promise.resolve(null),
+    ]);
+    pdfUrl = storedPdf;
+    xmlUrl = storedXml;
+  } catch (err) {
+    console.warn('[Facturapi Cancel] No se pudieron archivar acuses en Storage (se usará fallback directo):', err);
+  }
+  return { pdfUrl, xmlUrl };
+}
+
+export type SatCancelMotive = '01' | '02' | '03' | '04';
+
+/**
+ * Solicita la cancelación oficial de una factura CFDI 4.0 ante el SAT vía Facturapi.
+ * Valida reglas SAT (motivo 01 con UUID sustituto, bloqueo si existen REPs vigentes)
+ * y archiva automáticamente los Acuses de Cancelación (PDF y XML) cuando el SAT la acepta.
+ */
+export async function cancelarFacturaCFDI(
+  facturaId: string,
+  options: { motive: SatCancelMotive; substitution?: string }
+): Promise<{
+  success: boolean;
+  cancellationStatus?: string;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const factura = await prisma.factura.findUnique({
+      where: { id: facturaId },
+      include: {
+        cliente: true,
+        pagos_parciales: true,
+      },
+    });
+    if (!factura) {
+      return { success: false, error: 'Factura no encontrada.' };
+    }
+    if (!factura.facturapi_id || !factura.uuid_sat) {
+      return { success: false, error: 'Esta factura no está timbrada en Facturapi.' };
+    }
+    if (factura.estatus_cfdi === 'CANCELADO') {
+      return { success: false, error: 'Esta factura ya se encuentra cancelada ante el SAT.' };
+    }
+
+    // Regla SAT: No se puede cancelar una factura PPD si tiene Complementos de Pago (REP) vigentes
+    const activeReps = (factura.pagos_parciales || []).filter(
+      (p) => Boolean(p.uuid_complemento) && !p.complemento_cancelado
+    );
+    if (activeReps.length > 0) {
+      return {
+        success: false,
+        error: `Esta factura tiene ${activeReps.length} Complemento(s) de Pago (REP 2.0) vigente(s). Por regla del SAT, primero debes cancelar los Complementos de Pago arriba en este Expediente y después cancelar la factura principal.`,
+      };
+    }
+
+    const motive = options.motive;
+    if (!['01', '02', '03', '04'].includes(motive)) {
+      return { success: false, error: 'Selecciona un motivo oficial SAT válido (01, 02, 03 o 04).' };
+    }
+
+    const substitutionClean = (options.substitution || '').trim().toUpperCase();
+    if (motive === '01') {
+      const uuidRe = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
+      if (!uuidRe.test(substitutionClean)) {
+        return {
+          success: false,
+          error:
+            'El motivo "01 - Errores con relación" exige el UUID (36 caracteres) de la nueva factura que sustituye a esta. Timbra primero la factura nueva o elige el motivo "02 - Errores sin relación".',
+        };
+      }
+    }
+
+    const { getFacturapiClient } = await import('@/lib/facturapi');
+    const facturapi = await getFacturapiClient();
+
+    const cancelPayload: any = {
+      motive,
+      ...(motive === '01' ? { substitution: substitutionClean } : {}),
+    };
+
+    const canceled = await facturapi.invoices.cancel(factura.facturapi_id, cancelPayload);
+    const cancelStatus = String(canceled?.cancellation_status || (canceled?.status === 'canceled' ? 'accepted' : 'pending')).toLowerCase();
+    const isAccepted = cancelStatus === 'accepted' || canceled?.status === 'canceled';
+
+    let acusePdf: string | null = null;
+    let acuseXml: string | null = null;
+    if (isAccepted) {
+      const safeFolio = (factura.folio_fiscal || factura.folio).replace(/[^a-zA-Z0-9_-]/g, '');
+      const uuidShort = factura.uuid_sat.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8);
+      const archived = await archiveCancellationReceipts({
+        facturapi,
+        facturapiId: factura.facturapi_id,
+        filePrefix: `ACUSE_CFDI_${safeFolio}_${uuidShort}`,
+      });
+      acusePdf = archived.pdfUrl;
+      acuseXml = archived.xmlUrl;
+    }
+
+    await prisma.factura.update({
+      where: { id: facturaId },
+      data: {
+        cancelacion_estatus: cancelStatus,
+        cancelacion_motivo: motive,
+        cancelacion_sustitucion_uuid: motive === '01' ? substitutionClean : null,
+        ...(isAccepted
+          ? {
+              estatus_cfdi: 'CANCELADO',
+              estatus: 'CANCELADA',
+              fecha_cancelacion: new Date(),
+              ...(acusePdf ? { url_acuse_cancelacion_pdf: acusePdf } : {}),
+              ...(acuseXml ? { url_acuse_cancelacion_xml: acuseXml } : {}),
+            }
+          : {}),
+      },
+    });
+
+    await prisma.agentActivityLog
+      .create({
+        data: {
+          agent_key: 'factura',
+          tipo: isAccepted ? 'ok' : 'warn',
+          titulo: isAccepted
+            ? `CFDI 4.0 cancelado ante el SAT · ${factura.folio_fiscal || factura.folio}`
+            : `Cancelación solicitada al Buzón Tributario · ${factura.folio_fiscal || factura.folio}`,
+          detalle: `UUID: ${factura.uuid_sat} · Motivo SAT ${motive} · Estatus: ${cancelStatus}${motive === '01' ? ` · Sustitución: ${substitutionClean}` : ''}`,
+          referencia_tipo: 'FACTURA',
+          referencia_id: factura.id,
+          ejecutado_por: 'Facturapi Cancelación SAT',
+        },
+      })
+      .catch(() => null);
+
+    revalidatePath('/crm/facturacion');
+    revalidatePath('/contable');
+    revalidatePath('/oficina-virtual');
+
+    return {
+      success: true,
+      cancellationStatus: cancelStatus,
+      message: isAccepted
+        ? `Factura ${factura.folio_fiscal || factura.folio} cancelada oficialmente ante el SAT. Ya puedes descargar su Acuse de Cancelación (PDF y XML).`
+        : `Solicitud de cancelación enviada al SAT (estatus: ${cancelStatus}). El cliente tiene 72 horas hábiles para aceptar o rechazar en su Buzón Tributario; usa "Consultar Estatus SAT" para actualizar.`,
+    };
+  } catch (error: any) {
+    console.error('Error cancelando CFDI:', error);
+    const errMsg = error?.response?.data?.message || error?.message || 'Error desconocido al cancelar ante el SAT';
+    await prisma.agentActivityLog
+      .create({
+        data: {
+          agent_key: 'factura',
+          tipo: 'error',
+          titulo: `Error al cancelar CFDI · ${facturaId.slice(0, 8)}`,
+          detalle: errMsg,
+          referencia_tipo: 'FACTURA',
+          referencia_id: facturaId,
+          ejecutado_por: 'Facturapi Cancelación SAT',
+        },
+      })
+      .catch(() => null);
+    return { success: false, error: errMsg };
+  }
+}
+
+/**
+ * Consulta directamente al SAT (vía Facturapi updateStatus) si una solicitud de cancelación
+ * pendiente en Buzón Tributario ya fue aceptada, rechazada o venció por afirmativa ficta.
+ */
+export async function consultarEstatusCancelacionCFDI(facturaId: string): Promise<{
+  success: boolean;
+  cancellationStatus?: string;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const factura = await prisma.factura.findUnique({ where: { id: facturaId } });
+    if (!factura?.facturapi_id) {
+      return { success: false, error: 'Factura sin ID de Facturapi.' };
+    }
+    const { getFacturapiClient } = await import('@/lib/facturapi');
+    const facturapi = await getFacturapiClient();
+    const updated = await facturapi.invoices.updateStatus(factura.facturapi_id);
+    const cancelStatus = String(
+      updated?.cancellation_status || (updated?.status === 'canceled' ? 'accepted' : 'pending')
+    ).toLowerCase();
+    const isAccepted = cancelStatus === 'accepted' || updated?.status === 'canceled';
+
+    let acusePdf: string | null = factura.url_acuse_cancelacion_pdf;
+    let acuseXml: string | null = factura.url_acuse_cancelacion_xml;
+    if (isAccepted && (!acusePdf || !acuseXml)) {
+      const safeFolio = (factura.folio_fiscal || factura.folio).replace(/[^a-zA-Z0-9_-]/g, '');
+      const uuidShort = (factura.uuid_sat || factura.facturapi_id).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8);
+      const archived = await archiveCancellationReceipts({
+        facturapi,
+        facturapiId: factura.facturapi_id,
+        filePrefix: `ACUSE_CFDI_${safeFolio}_${uuidShort}`,
+      });
+      acusePdf = archived.pdfUrl || acusePdf;
+      acuseXml = archived.xmlUrl || acuseXml;
+    }
+
+    await prisma.factura.update({
+      where: { id: facturaId },
+      data: {
+        cancelacion_estatus: cancelStatus,
+        ...(isAccepted
+          ? {
+              estatus_cfdi: 'CANCELADO',
+              estatus: 'CANCELADA',
+              fecha_cancelacion: factura.fecha_cancelacion || new Date(),
+              ...(acusePdf ? { url_acuse_cancelacion_pdf: acusePdf } : {}),
+              ...(acuseXml ? { url_acuse_cancelacion_xml: acuseXml } : {}),
+            }
+          : {}),
+      },
+    });
+
+    revalidatePath('/crm/facturacion');
+    revalidatePath('/contable');
+
+    const statusMsgMap: Record<string, string> = {
+      accepted: '¡Confirmado por el SAT! La factura quedó CANCELADA y su Acuse (PDF/XML) ya está disponible.',
+      pending: 'Sigue pendiente de respuesta en el Buzón Tributario del cliente (plazo SAT: 72 hrs hábiles).',
+      verifying: 'El SAT todavía está procesando la solicitud de cancelación. Intenta nuevamente en unos minutos.',
+      rejected: 'El cliente RECHAZÓ la solicitud de cancelación en su Buzón Tributario. La factura sigue VIGENTE.',
+      expired: 'La solicitud venció o fue actualizada en el SAT.',
+      none: 'La factura sigue VIGENTE ante el SAT sin cancelación activa.',
+    };
+
+    return {
+      success: true,
+      cancellationStatus: cancelStatus,
+      message: statusMsgMap[cancelStatus] || `Estatus actual en el SAT: ${cancelStatus}`,
+    };
+  } catch (error: any) {
+    console.error('Error consultando estatus cancelación SAT:', error);
+    return {
+      success: false,
+      error: error?.response?.data?.message || error?.message || 'No se pudo consultar el estatus en el SAT',
+    };
+  }
+}
+
+/**
+ * Cancela un Complemento de Pago (REP 2.0) específico ante el SAT vía Facturapi.
+ * Permite corregir un REP con error o liberar una factura PPD para poder cancelarla.
+ */
+export async function cancelarComplementoPagoREP(
+  pagoId: string,
+  options: { motive: SatCancelMotive; substitution?: string }
+): Promise<{
+  success: boolean;
+  cancellationStatus?: string;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const pago = await prisma.pagoParcial.findUnique({
+      where: { id: pagoId },
+      include: { factura: true },
+    });
+    if (!pago?.complemento_id || !pago.uuid_complemento) {
+      return { success: false, error: 'Este abono no tiene un Complemento de Pago (REP 2.0) timbrado.' };
+    }
+    if (pago.complemento_cancelado) {
+      return { success: false, error: 'Este Complemento de Pago ya se encuentra cancelado ante el SAT.' };
+    }
+
+    const motive = options.motive;
+    const substitutionClean = (options.substitution || '').trim().toUpperCase();
+    if (motive === '01' && !/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i.test(substitutionClean)) {
+      return {
+        success: false,
+        error: 'El motivo 01 requiere el UUID del nuevo Complemento de Pago sustituto (o usa motivo 02).',
+      };
+    }
+
+    const { getFacturapiClient } = await import('@/lib/facturapi');
+    const facturapi = await getFacturapiClient();
+    const canceled = await facturapi.invoices.cancel(pago.complemento_id, {
+      motive,
+      ...(motive === '01' ? { substitution: substitutionClean } : {}),
+    } as any);
+
+    const cancelStatus = String(
+      canceled?.cancellation_status || (canceled?.status === 'canceled' ? 'accepted' : 'pending')
+    ).toLowerCase();
+    const isAccepted = cancelStatus === 'accepted' || canceled?.status === 'canceled';
+
+    let acusePdf: string | null = null;
+    let acuseXml: string | null = null;
+    if (isAccepted) {
+      const uuidShort = pago.uuid_complemento.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8);
+      const archived = await archiveCancellationReceipts({
+        facturapi,
+        facturapiId: pago.complemento_id,
+        filePrefix: `ACUSE_REP_P${pago.num_parcialidad || 1}_${uuidShort}`,
+      });
+      acusePdf = archived.pdfUrl;
+      acuseXml = archived.xmlUrl;
+    }
+
+    await prisma.pagoParcial.update({
+      where: { id: pagoId },
+      data: {
+        complemento_cancelado: isAccepted,
+        complemento_cancelacion_estatus: cancelStatus,
+        ...(acusePdf ? { url_acuse_rep_pdf: acusePdf } : {}),
+        ...(acuseXml ? { url_acuse_rep_xml: acuseXml } : {}),
+      },
+    });
+
+    await prisma.agentActivityLog
+      .create({
+        data: {
+          agent_key: 'factura',
+          tipo: isAccepted ? 'ok' : 'warn',
+          titulo: `REP 2.0 Parcialidad #${pago.num_parcialidad || 1} ${isAccepted ? 'cancelado' : 'en proceso de cancelación'}`,
+          detalle: `UUID REP: ${pago.uuid_complemento} · Motivo ${motive} · Estatus SAT: ${cancelStatus}`,
+          referencia_tipo: 'FACTURA',
+          referencia_id: pago.factura_id || pagoId,
+          ejecutado_por: 'Facturapi Cancelación REP',
+        },
+      })
+      .catch(() => null);
+
+    revalidatePath('/crm/facturacion');
+    revalidatePath('/contable');
+
+    return {
+      success: true,
+      cancellationStatus: cancelStatus,
+      message: isAccepted
+        ? `Complemento de Pago #${pago.num_parcialidad || 1} cancelado ante el SAT. Ya puedes descargar su Acuse o timbrar un nuevo REP corregido.`
+        : `Solicitud de cancelación del REP enviada al SAT (${cancelStatus}).`,
+    };
+  } catch (error: any) {
+    console.error('Error cancelando REP 2.0:', error);
+    return {
+      success: false,
+      error: error?.response?.data?.message || error?.message || 'Error al cancelar el Complemento de Pago',
+    };
   }
 }
 

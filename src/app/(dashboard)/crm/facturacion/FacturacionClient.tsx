@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useRef } from 'react';
-import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt, FlaskConical, RotateCcw, Eye, Building2 } from "lucide-react";
+import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt, FlaskConical, RotateCcw, Eye, Building2, FolderArchive, Ban } from "lucide-react";
 import * as XLSX from 'xlsx';
 import {
   EstadoCuentaPreviewModal,
@@ -11,6 +11,7 @@ import {
   type StatementPeriod,
   type StatementStatusFilter,
 } from '@/components/fiscal/EstadoCuentaCliente';
+import { ExpedienteFiscalModal } from '@/components/fiscal/ExpedienteFiscalModal';
 import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, timbrarComplementoPagoREP, reenviarComplementoPagoREP, revertirPruebaSandboxCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, generarFacturaRecurrenteIndividualAction, type TimbradoItemOverride } from './actions';
 import { registrarPagoParcialCxC } from '@/app/actions/pagos';
 import QRCode from 'react-qr-code';
@@ -199,6 +200,13 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
   const [statementClienteId, setStatementClienteId] = useState<string>('ALL');
   const [statementPeriod, setStatementPeriod] = useState<StatementPeriod>('3m');
   const [statementStatus, setStatementStatus] = useState<StatementStatusFilter>('all');
+
+  // Expediente Fiscal SAT (Factura CFDI + todos los REPs + Cancelación SAT + ZIP)
+  const [expedienteFacturaId, setExpedienteFacturaId] = useState<string | null>(null);
+  const expedienteFactura = useMemo(
+    () => (expedienteFacturaId ? facturas.find((f) => f.id === expedienteFacturaId) || null : null),
+    [facturas, expedienteFacturaId]
+  );
   
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -1414,27 +1422,55 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                             {f.recurrencia_total_ciclos ? ` (${f.recurrencia_ciclos_generados || 0}/${f.recurrencia_total_ciclos})` : ' · ∞'}
                           </span>
                         )}
-                        {f.metodo_pago === 'PPD' && f.uuid_sat && (() => {
+                        {f.requiere_cfdi && f.estatus_cfdi === 'CANCELADO' && (
+                          <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-sans font-bold">
+                            <Ban className="w-2.5 h-2.5" /> Cancelada SAT
+                          </span>
+                        )}
+                        {f.requiere_cfdi && f.estatus_cfdi === 'FACTURADO' && (f.cancelacion_estatus === 'pending' || f.cancelacion_estatus === 'verifying') && (
+                          <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-sans font-bold">
+                            <Clock className="w-2.5 h-2.5" /> Cancelación pendiente SAT
+                          </span>
+                        )}
+                        {f.metodo_pago === 'PPD' && f.uuid_sat && f.estatus_cfdi !== 'CANCELADO' && (() => {
                           const pagos = Array.isArray(f.pagos_parciales) ? f.pagos_parciales : [];
-                          const pendingReps = pagos.filter((p: any) => !p.uuid_complemento).length;
-                          const stampedReps = pagos.filter((p: any) => Boolean(p.uuid_complemento)).length;
+                          const pendingReps = pagos.filter((p: any) => !p.uuid_complemento || p.complemento_cancelado).length;
+                          const stampedReps = pagos.filter((p: any) => Boolean(p.uuid_complemento) && !p.complemento_cancelado).length;
                           if (pendingReps > 0) {
                             return (
-                              <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-sans font-bold">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpedienteFacturaId(f.id);
+                                }}
+                                className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-sans font-bold cursor-pointer"
+                              >
                                 <Receipt className="w-2.5 h-2.5" />
                                 {pendingReps} REP pendiente{pendingReps > 1 ? 's' : ''}
-                              </span>
+                              </button>
                             );
                           }
                           if (stampedReps > 0) {
                             return (
-                              <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-sans font-bold">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpedienteFacturaId(f.id);
+                                }}
+                                className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-sans font-bold cursor-pointer"
+                              >
                                 <CheckCircle2 className="w-2.5 h-2.5" />
                                 {stampedReps} REP{stampedReps > 1 ? 's' : ''} timbrado{stampedReps > 1 ? 's' : ''}
-                              </span>
+                              </button>
                             );
                           }
-                          return null;
+                          return (
+                            <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-sans font-bold">
+                              PPD · Esperando abono
+                            </span>
+                          );
                         })()}
                       </td>
                       <td className="px-6 py-4">
@@ -1502,29 +1538,47 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                         {f.fecha_vencimiento ? new Date(f.fecha_vencimiento).toLocaleDateString() : '-'}
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <div className="flex justify-end gap-1.5">
-                          {f.requiere_cfdi && f.estatus_cfdi === 'FACTURADO' && (
-                            <>
-                              <a
-                                href={`/api/fiscal/descargar?facturaId=${f.id}&tipo=pdf`}
-                                download
-                                onClick={(e) => e.stopPropagation()}
-                                className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold flex items-center gap-1 transition-colors"
-                                title="Descargar PDF CFDI 4.0"
-                              >
-                                <Download className="w-3 h-3" /> PDF
-                              </a>
-                              <a
-                                href={`/api/fiscal/descargar?facturaId=${f.id}&tipo=xml`}
-                                download
-                                onClick={(e) => e.stopPropagation()}
-                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-bold flex items-center gap-1 transition-colors"
-                                title="Descargar XML CFDI 4.0"
-                              >
-                                <Download className="w-3 h-3" /> XML
-                              </a>
-                            </>
-                          )}
+                        <div className="flex justify-end items-center gap-1.5">
+                          {f.requiere_cfdi && (f.estatus_cfdi === 'FACTURADO' || f.estatus_cfdi === 'CANCELADO') && (() => {
+                            const stampedRepsCount = (Array.isArray(f.pagos_parciales) ? f.pagos_parciales : []).filter(
+                              (p: any) => Boolean(p.uuid_complemento)
+                            ).length;
+                            const totalDocs = 1 + stampedRepsCount + (f.estatus_cfdi === 'CANCELADO' ? 1 : 0);
+                            return (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpedienteFacturaId(f.id);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-[#00015c]/8 hover:bg-[#00015c] text-[#00015c] hover:text-white border border-[#00015c]/20 text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer"
+                                  title="Abrir Expediente Fiscal (Factura, Complementos REP 2.0, ZIP y Cancelación SAT)"
+                                >
+                                  <FolderArchive className="w-3 h-3" />
+                                  Expediente{totalDocs > 1 ? ` (${totalDocs})` : ''}
+                                </button>
+                                <a
+                                  href={`/api/fiscal/descargar?facturaId=${f.id}&tipo=pdf`}
+                                  download
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                                  title="Descargar PDF CFDI 4.0"
+                                >
+                                  <Download className="w-3 h-3" /> PDF
+                                </a>
+                                <a
+                                  href={`/api/fiscal/descargar?facturaId=${f.id}&tipo=xml`}
+                                  download
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                                  title="Descargar XML CFDI 4.0"
+                                >
+                                  <Download className="w-3 h-3" /> XML
+                                </a>
+                              </>
+                            );
+                          })()}
                           <button
                             onClick={(e) => openRecurrenciaModal(f, e)}
                             className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
@@ -1546,13 +1600,15 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                           >
                             <Printer className="w-4 h-4" />
                           </button>
-                          <button
-                            onClick={(e) => handleEliminarFactura(f.id, e)}
-                            className="p-1.5 text-slate-400 hover:text-danger hover:bg-danger/10 rounded-lg transition-colors"
-                            title="Eliminar"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {!(f.uuid_sat || f.facturapi_id || f.estatus_cfdi === 'FACTURADO' || f.estatus_cfdi === 'CANCELADO') && (
+                            <button
+                              onClick={(e) => handleEliminarFactura(f.id, e)}
+                              className="p-1.5 text-slate-400 hover:text-danger hover:bg-danger/10 rounded-lg transition-colors"
+                              title="Eliminar"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -4533,6 +4589,34 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
           )
         )}
       </div>
+
+      {/* Modal Expediente Fiscal SAT (Factura + REPs + ZIP + Cancelación SAT) */}
+      <ExpedienteFiscalModal
+        factura={expedienteFactura}
+        onClose={() => setExpedienteFacturaId(null)}
+        onNotify={(msg, type) => showNotification(msg, type)}
+        onOpenRepModal={(fac, pago, idx) => {
+          setEditingId(fac.id);
+          setPrintData(fac);
+          openRepModal(fac, pago, idx);
+        }}
+        onOpenPagoModal={(fac) => {
+          openEditModal(fac);
+          const metodoDef = fac.es_mx ? 'PayPal' : 'Transferencia';
+          setPagoFormData({
+            monto: Math.max(0, Number((fac.monto_total - (fac.monto_pagado || 0)).toFixed(2))).toString(),
+            monto_mxn: fac.es_usa && fac.monto_mxn_estimado ? fac.monto_mxn_estimado.toString() : '',
+            fecha: new Date().toISOString().split('T')[0],
+            hora_pago: getCurrentMxTime(),
+            metodo_pago: metodoDef,
+            forma_pago_sat: mapFormaPagoTextToSat(metodoDef),
+            referencia: '',
+            liquidarConComision: false,
+            comision: '0',
+          });
+          setIsPagoModalOpen(true);
+        }}
+      />
 
       {/* Modal interactivo de Vista Previa del Estado de Cuenta / Corte por Cliente */}
       <EstadoCuentaPreviewModal
