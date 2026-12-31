@@ -32,7 +32,15 @@ import {
   Receipt,
   Repeat,
   Users,
+  FileSpreadsheet,
+  LayoutList,
+  LayoutGrid,
+  Calendar,
+  RotateCcw,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { ComprobanteGastoView, GastosBuzonStore } from '@/types/gastosAgent';
 import {
   analizarYRegistrarComprobanteAction,
@@ -159,8 +167,15 @@ export default function AgenteGastosWhatsAppView({
   const [store, setStore] = useState<GastosBuzonStore>(initialStore);
   const [isPending, startTransition] = useTransition();
 
-  // Filtros
-  const [activeTab, setActiveTab] = useState<'TODOS' | 'PENDIENTES' | 'CONCILIADOS' | 'EGRESOS' | 'INGRESOS'>('TODOS');
+  // Filtros (estatus + tipo + fecha + buscador + modo tabla/tarjetas)
+  const [statusFilter, setStatusFilter] = useState<'PENDIENTES' | 'CONCILIADOS' | 'TODOS' | 'DESCARTADOS'>(() =>
+    initialStore.comprobantes.some((c) => c.estado === 'PENDIENTE') ? 'PENDIENTES' : 'TODOS'
+  );
+  const [tipoFilter, setTipoFilter] = useState<'TODOS' | 'EGRESO' | 'INGRESO'>('TODOS');
+  const [dateFilter, setDateFilter] = useState<'all' | 'this_month' | 'last_month' | '3m' | '6m' | 'this_year' | 'custom'>('all');
+  const [customFrom, setCustomFrom] = useState<string>('');
+  const [customTo, setCustomTo] = useState<string>('');
+  const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [searchTerm, setSearchTerm] = useState('');
 
   // Dropzone y subida manual / pegado de portapapeles
@@ -652,107 +667,225 @@ export default function AgenteGastosWhatsAppView({
     }
   };
 
-  const handleReactivar = async (comp: ComprobanteGastoView) => {
+  const handleReactivar = async (comp: ComprobanteGastoView, openForEdit = false) => {
     const res = await reactivarComprobanteAction(comp.id);
     if (res.success) {
+      const updatedComp: ComprobanteGastoView = {
+        ...comp,
+        estado: 'PENDIENTE',
+        conciliadoEn: undefined,
+        conciliadoPor: undefined,
+      };
       setStore((prev) => ({
         ...prev,
-        comprobantes: prev.comprobantes.map((c) =>
-          c.id === comp.id ? { ...c, estado: 'PENDIENTE' } : c
-        ),
+        comprobantes: prev.comprobantes.map((c) => (c.id === comp.id ? updatedComp : c)),
       }));
+      if (openForEdit) {
+        handleOpenConciliarModal(updatedComp);
+      } else {
+        setStatusMessage({
+          type: 'success',
+          text: `Comprobante ${comp.folio} reabierto a estado Pendiente para su revisión o nueva conciliación.`,
+        });
+      }
     }
   };
 
-  // Cálculos estadísticos
-  const totalComprobantes = store.comprobantes.length;
-  const pendientes = store.comprobantes.filter((c) => c.estado === 'PENDIENTE');
-  const conciliados = store.comprobantes.filter((c) => c.estado === 'CONCILIADO');
-  const descartados = store.comprobantes.filter((c) => c.estado === 'DESCARTADO');
+  // Filtrado por fecha primero (para que tanto los KPIs como los contadores reflejen el periodo elegido)
+  const matchesDateRange = (fechaStr?: string) => {
+    if (dateFilter === 'all') return true;
+    if (!fechaStr) return false;
+    const raw = fechaStr.slice(0, 10);
+    const dt = new Date(`${raw}T12:00:00`);
+    if (Number.isNaN(dt.getTime())) return true;
+    const now = new Date();
+
+    if (dateFilter === 'this_month') {
+      return dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth();
+    }
+    if (dateFilter === 'last_month') {
+      const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      return dt.getFullYear() === prev.getFullYear() && dt.getMonth() === prev.getMonth();
+    }
+    if (dateFilter === '3m') {
+      const cutoff = new Date(now);
+      cutoff.setMonth(cutoff.getMonth() - 3);
+      cutoff.setHours(0, 0, 0, 0);
+      return dt >= cutoff;
+    }
+    if (dateFilter === '6m') {
+      const cutoff = new Date(now);
+      cutoff.setMonth(cutoff.getMonth() - 6);
+      cutoff.setHours(0, 0, 0, 0);
+      return dt >= cutoff;
+    }
+    if (dateFilter === 'this_year') {
+      return dt.getFullYear() === now.getFullYear();
+    }
+    if (dateFilter === 'custom') {
+      if (customFrom && raw < customFrom) return false;
+      if (customTo && raw > customTo) return false;
+      return true;
+    }
+    return true;
+  };
+
+  const comprobantesPorFecha = store.comprobantes.filter((c) => matchesDateRange(c.fecha));
+
+  // Cálculos estadísticos (respetando el periodo seleccionado)
+  const totalComprobantes = comprobantesPorFecha.length;
+  const pendientes = comprobantesPorFecha.filter((c) => c.estado === 'PENDIENTE');
+  const conciliados = comprobantesPorFecha.filter((c) => c.estado === 'CONCILIADO');
+  const descartados = comprobantesPorFecha.filter((c) => c.estado === 'DESCARTADO');
 
   const montoPendienteUSD = pendientes
     .filter((c) => c.moneda === 'USD')
     .reduce((sum, c) => sum + c.monto, 0);
+  const montoPendienteMXN = pendientes
+    .filter((c) => c.moneda === 'MXN')
+    .reduce((sum, c) => sum + c.monto, 0);
   const montoConciliadoUSD = conciliados
     .filter((c) => c.moneda === 'USD')
     .reduce((sum, c) => sum + c.monto, 0);
+  const montoConciliadoMXN = conciliados
+    .filter((c) => c.moneda === 'MXN')
+    .reduce((sum, c) => sum + c.monto, 0);
 
-  // Filtrado de la lista
-  const comprobantesFiltrados = store.comprobantes.filter((c) => {
-    if (activeTab === 'PENDIENTES' && c.estado !== 'PENDIENTE') return false;
-    if (activeTab === 'CONCILIADOS' && c.estado !== 'CONCILIADO') return false;
-    if (activeTab === 'EGRESOS' && c.tipo !== 'EGRESO') return false;
-    if (activeTab === 'INGRESOS' && c.tipo !== 'INGRESO') return false;
+  // Filtrado completo de la tabla / vista
+  const comprobantesFiltrados = comprobantesPorFecha.filter((c) => {
+    if (statusFilter === 'PENDIENTES' && c.estado !== 'PENDIENTE') return false;
+    if (statusFilter === 'CONCILIADOS' && c.estado !== 'CONCILIADO') return false;
+    if (statusFilter === 'DESCARTADOS' && c.estado !== 'DESCARTADO') return false;
+    if (tipoFilter !== 'TODOS' && c.tipo !== tipoFilter) return false;
 
     if (searchTerm.trim()) {
       const q = searchTerm.toLowerCase();
-      const matchFolio = c.folio.toLowerCase().includes(q);
-      const matchDest = c.destinatario.toLowerCase().includes(q);
-      const matchPagador = c.pagador.toLowerCase().includes(q);
-      const matchRef = c.referencia.toLowerCase().includes(q);
-      const matchNota = c.nota_whatsapp?.toLowerCase().includes(q);
-      const matchProv = c.proveedor_nombre?.toLowerCase().includes(q);
-      const matchProj = c.proyecto_nombre?.toLowerCase().includes(q);
-      return matchFolio || matchDest || matchPagador || matchRef || matchNota || matchProv || matchProj;
+      return (
+        c.folio.toLowerCase().includes(q) ||
+        c.destinatario.toLowerCase().includes(q) ||
+        c.pagador.toLowerCase().includes(q) ||
+        c.referencia.toLowerCase().includes(q) ||
+        (c.medio_pago || '').toLowerCase().includes(q) ||
+        (c.banco || '').toLowerCase().includes(q) ||
+        (c.nota_whatsapp || '').toLowerCase().includes(q) ||
+        (c.proveedor_nombre || '').toLowerCase().includes(q) ||
+        (c.proyecto_nombre || '').toLowerCase().includes(q) ||
+        (c.factura_folio || '').toLowerCase().includes(q) ||
+        (c.cuenta_por_pagar_folio || '').toLowerCase().includes(q)
+      );
     }
     return true;
   });
 
+  // Exportar la tabla filtrada actual a Excel (.xlsx) real
+  const handleExportExcel = () => {
+    const rows = comprobantesFiltrados.map((c) => ({
+      Folio: c.folio,
+      Fecha: c.fecha,
+      Hora: c.hora || '',
+      Tipo: c.tipo,
+      Estatus: c.estado,
+      Medio_Pago: c.medio_pago,
+      Banco: c.banco || '',
+      Pagador_Origen: c.pagador,
+      Beneficiario: c.destinatario,
+      Monto_Original: Number(c.monto || 0),
+      Moneda: c.moneda,
+      Tipo_Cambio: c.tipo_cambio || '',
+      Monto_MXN: c.monto_mxn != null ? Number(c.monto_mxn) : c.moneda === 'MXN' ? Number(c.monto || 0) : '',
+      Referencia: c.referencia,
+      Nota_WhatsApp: c.nota_whatsapp || '',
+      Vinculado_ERP: c.factura_folio
+        ? `Factura CXC ${c.factura_folio}`
+        : c.cuenta_por_pagar_folio
+          ? `Cuenta por Pagar ${c.cuenta_por_pagar_folio}`
+          : c.estado === 'CONCILIADO'
+            ? 'Flujo Directo'
+            : 'Sin conciliar',
+      Proyecto: c.proyecto_nombre || '',
+      Proveedor_Sugerido: c.proveedor_nombre || '',
+      Conciliado_Por: c.conciliadoPor || '',
+    }));
+
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 16 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 13 },
+      { wch: 15 }, { wch: 16 }, { wch: 22 }, { wch: 24 }, { wch: 14 },
+      { wch: 8 }, { wch: 12 }, { wch: 14 }, { wch: 24 }, { wch: 36 },
+      { wch: 24 }, { wch: 20 }, { wch: 20 }, { wch: 18 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, 'Conciliaciones');
+
+    const summarySheet = XLSX.utils.aoa_to_sheet([
+      ['MOVIDA TCI — REPORTE DE CONCILIACIONES (BUZÓN A20)'],
+      ['Fecha de descarga:', new Date().toLocaleDateString('es-MX'), '', 'Filtro Estatus:', statusFilter],
+      ['Filtro Tipo:', tipoFilter, '', 'Filtro Fecha:', dateFilter],
+      [],
+      ['Métrica', 'Cantidad', 'Monto MXN', 'Monto USD'],
+      ['Total en Periodo', totalComprobantes, montoPendienteMXN + montoConciliadoMXN, montoPendienteUSD + montoConciliadoUSD],
+      ['Pendientes por Conciliar', pendientes.length, montoPendienteMXN, montoPendienteUSD],
+      ['Conciliados', conciliados.length, montoConciliadoMXN, montoConciliadoUSD],
+      ['Descartados', descartados.length, 0, 0],
+    ]);
+    summarySheet['!cols'] = [{ wch: 26 }, { wch: 14 }, { wch: 18 }, { wch: 18 }];
+    XLSX.utils.book_append_sheet(wb, summarySheet, 'Resumen');
+
+    const stamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(wb, `Conciliaciones_Movida_${statusFilter.toLowerCase()}_${stamp}.xlsx`);
+  };
+
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      {/* Encabezado del Agente */}
-      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-6 md:p-8 rounded-3xl text-white shadow-xl relative overflow-hidden">
+    <div className="space-y-4 animate-in fade-in duration-300">
+      {/* Encabezado Compacto del Agente (colores corporativos Movida) */}
+      <div className="bg-gradient-to-r from-[#00015c] via-[#0a1a7a] to-[#004e92] p-5 rounded-2xl text-white shadow-lg relative overflow-hidden">
         <div className="absolute right-0 top-0 bottom-0 w-1/3 bg-gradient-to-l from-emerald-500/10 to-transparent pointer-events-none" />
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 relative z-10">
-          <div>
-            <div className="flex items-center gap-2 mb-3 flex-wrap">
-              <span className="px-3 py-1 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-bold rounded-full flex items-center gap-1.5 uppercase tracking-wider">
-                <Sparkles className="w-3.5 h-3.5" /> Agente A20 · Finanzas & WhatsApp
-              </span>
-              <span className="px-2.5 py-0.5 bg-indigo-500/20 text-indigo-200 border border-indigo-400/30 text-xs rounded-full flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" /> Multimodal Vision
+        <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 relative z-10">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2.5 py-0.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold rounded-full flex items-center gap-1 uppercase tracking-wider">
+                <Sparkles className="w-3 h-3" /> Agente A20 · Finanzas & WhatsApp
               </span>
               <a
                 href="https://wa.me/523321648232"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-2.5 py-0.5 bg-emerald-400/20 hover:bg-emerald-400/30 text-emerald-300 border border-emerald-400/30 text-xs font-mono font-bold rounded-full flex items-center gap-1 transition-colors"
+                className="px-2.5 py-0.5 bg-white/10 hover:bg-white/20 text-emerald-300 border border-white/15 text-[11px] font-mono font-bold rounded-full flex items-center gap-1 transition-colors"
                 title="Abrir chat en WhatsApp con el Agente"
               >
                 <MessageSquare className="w-3 h-3 text-emerald-400" /> +52 33 2164 8232
               </a>
             </div>
-            <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight">
+            <h2 className="text-xl font-extrabold tracking-tight">
               Buzón Inteligente de Gastos, Pagos y Conciliación
             </h2>
-            <p className="text-slate-300 text-sm md:text-base mt-2 max-w-2xl leading-relaxed">
-              Recibe capturas de WhatsApp (Zelle, SPEI, BofA, Binance/USDT) compartidas por Ricardo y Jonathan. Extrae
-              monto, beneficiario, cuenta, concepto y folio para conciliar en 1 clic contra Cuentas por Pagar.
+            <p className="text-blue-100/80 text-xs max-w-2xl">
+              Capturas de WhatsApp (Zelle, SPEI, PayPal, Tarjeta) y facturas recibidas por correo listas para conciliar contra CXC o CXP.
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleSyncImap}
               disabled={isSyncingImap}
-              className="px-4 py-2.5 bg-[#0070c0] hover:bg-[#005a9c] disabled:opacity-60 text-white rounded-xl text-sm font-bold transition-all shadow-lg shadow-blue-500/20 flex items-center gap-2 cursor-pointer"
+              className="h-9 px-3.5 bg-[#0070c0] hover:bg-[#005a9c] disabled:opacity-60 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               title="Lee Aspel PDF/XML, suscripciones (OpenAI/Claude/Hosting), Mercado Pago y código Gmail desde agente.soporte@movidatci.com"
             >
-              <Mail className={`w-4 h-4 ${isSyncingImap ? 'animate-bounce' : ''}`} />
-              {isSyncingImap ? 'Leyendo Correo IMAP...' : 'Sincronizar Correo IMAP'}
+              <Mail className={`w-3.5 h-3.5 ${isSyncingImap ? 'animate-bounce' : ''}`} />
+              {isSyncingImap ? 'Sincronizando...' : 'Sincronizar Correo IMAP'}
             </button>
-            <div className="flex items-center bg-white/10 border border-white/15 rounded-xl overflow-hidden backdrop-blur-sm">
+            <div className="h-9 flex items-center bg-white/10 border border-white/15 rounded-xl overflow-hidden backdrop-blur-sm">
               <input
                 type="month"
                 value={contadorMes}
                 onChange={(e) => setContadorMes(e.target.value)}
-                className="bg-transparent text-white text-xs font-semibold px-2.5 py-2 outline-none"
+                className="bg-transparent text-white text-xs font-semibold px-2 py-1 outline-none"
                 title="Mes del Paquete Contador"
               />
               <a
                 href={`/api/contable/paquete-contador?mes=${contadorMes}`}
-                className="px-3 py-2.5 bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 transition-colors border-l border-white/15"
+                className="h-full px-3 bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 transition-colors border-l border-white/15 whitespace-nowrap"
                 title="Descargar Excel consolidado para el Contador (Emitidas, Nacionales CFDI e Internacionales)"
               >
                 <Download className="w-3.5 h-3.5 text-[#58b7ff]" />
@@ -761,16 +894,16 @@ export default function AgenteGastosWhatsAppView({
             </div>
             <button
               onClick={() => setShowWebhookGuide(!showWebhookGuide)}
-              className="px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl text-sm font-semibold transition-all border border-white/15 flex items-center gap-2 backdrop-blur-sm"
+              className="h-9 px-3 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-semibold transition-all border border-white/15 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <Info className="w-4 h-4 text-emerald-400" />
-              {showWebhookGuide ? 'Ocultar Webhook' : 'Ver Webhook'}
+              <Info className="w-3.5 h-3.5 text-emerald-400" />
+              {showWebhookGuide ? 'Ocultar Webhook' : 'Webhook'}
             </button>
             <button
               onClick={() => fileInputRef.current?.click()}
-              className="px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-emerald-500/20 flex items-center gap-2"
+              className="h-9 px-3.5 bg-emerald-500 hover:bg-emerald-600 text-white font-bold rounded-xl text-xs transition-all shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <Upload className="w-4 h-4" />
+              <Upload className="w-3.5 h-3.5" />
               Subir / Pegar Captura
             </button>
           </div>
@@ -915,59 +1048,89 @@ export default function AgenteGastosWhatsAppView({
         )}
       </div>
 
-      {/* Tarjetas de Métricas */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
+      {/* Tarjetas de Métricas (clickeables para filtrar al instante, muestran MXN y USD) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => setStatusFilter('TODOS')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'TODOS' ? 'border-[#00015c] ring-2 ring-[#00015c]/10' : 'border-slate-100 hover:border-slate-300'
+          }`}
+        >
           <div>
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Total en Buzón</p>
-            <h3 className="text-2xl font-black text-slate-900 mt-1">{totalComprobantes}</h3>
-            <p className="text-xs text-slate-400 mt-0.5">Comprobantes procesados</p>
+            <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Total en Periodo</p>
+            <h3 className="text-2xl font-black text-slate-900 mt-0.5">{totalComprobantes}</h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">Comprobantes registrados</p>
           </div>
-          <div className="p-3 bg-indigo-50 text-indigo-600 rounded-xl">
-            <MessageSquare className="w-6 h-6" />
+          <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl">
+            <MessageSquare className="w-5 h-5" />
           </div>
-        </div>
+        </button>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setStatusFilter('PENDIENTES')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'PENDIENTES' ? 'border-amber-500 ring-2 ring-amber-500/15' : 'border-slate-100 hover:border-amber-300'
+          }`}
+        >
           <div>
-            <p className="text-xs font-bold text-amber-600 uppercase tracking-wider">Por Conciliar</p>
-            <h3 className="text-2xl font-black text-amber-700 mt-1">{pendientes.length}</h3>
-            <p className="text-xs font-medium text-amber-600/80 mt-0.5">
-              ${montoPendienteUSD.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD
+            <p className="text-[11px] font-bold text-amber-600 uppercase tracking-wider">Por Conciliar</p>
+            <h3 className="text-2xl font-black text-amber-700 mt-0.5">{pendientes.length}</h3>
+            <p className="text-[11px] font-medium text-amber-700/80 mt-0.5">
+              {montoPendienteMXN > 0 ? `$${montoPendienteMXN.toLocaleString('en-US', { minimumFractionDigits: 0 })} MXN` : ''}
+              {montoPendienteMXN > 0 && montoPendienteUSD > 0 ? ' · ' : ''}
+              {montoPendienteUSD > 0 ? `$${montoPendienteUSD.toLocaleString('en-US', { minimumFractionDigits: 0 })} USD` : ''}
+              {montoPendienteMXN === 0 && montoPendienteUSD === 0 ? 'Al día ✓' : ''}
             </p>
           </div>
-          <div className="p-3 bg-amber-50 text-amber-600 rounded-xl">
-            <Clock className="w-6 h-6" />
+          <div className="p-2.5 bg-amber-50 text-amber-600 rounded-xl">
+            <Clock className="w-5 h-5" />
           </div>
-        </div>
+        </button>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setStatusFilter('CONCILIADOS')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'CONCILIADOS' ? 'border-emerald-500 ring-2 ring-emerald-500/15' : 'border-slate-100 hover:border-emerald-300'
+          }`}
+        >
           <div>
-            <p className="text-xs font-bold text-emerald-600 uppercase tracking-wider">Conciliados</p>
-            <h3 className="text-2xl font-black text-emerald-700 mt-1">{conciliados.length}</h3>
-            <p className="text-xs font-medium text-emerald-600/80 mt-0.5">
-              ${montoConciliadoUSD.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD
+            <p className="text-[11px] font-bold text-emerald-600 uppercase tracking-wider">Conciliados</p>
+            <h3 className="text-2xl font-black text-emerald-700 mt-0.5">{conciliados.length}</h3>
+            <p className="text-[11px] font-medium text-emerald-700/80 mt-0.5">
+              {montoConciliadoMXN > 0 ? `$${montoConciliadoMXN.toLocaleString('en-US', { minimumFractionDigits: 0 })} MXN` : ''}
+              {montoConciliadoMXN > 0 && montoConciliadoUSD > 0 ? ' · ' : ''}
+              {montoConciliadoUSD > 0 ? `$${montoConciliadoUSD.toLocaleString('en-US', { minimumFractionDigits: 0 })} USD` : ''}
+              {montoConciliadoMXN === 0 && montoConciliadoUSD === 0 ? 'Sin registros' : ''}
             </p>
           </div>
-          <div className="p-3 bg-emerald-50 text-emerald-600 rounded-xl">
-            <CheckCircle2 className="w-6 h-6" />
+          <div className="p-2.5 bg-emerald-50 text-emerald-600 rounded-xl">
+            <CheckCircle2 className="w-5 h-5" />
           </div>
-        </div>
+        </button>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setStatusFilter('DESCARTADOS')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'DESCARTADOS' ? 'border-slate-500 ring-2 ring-slate-500/10' : 'border-slate-100 hover:border-slate-300'
+          }`}
+        >
           <div>
-            <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Descartados</p>
-            <h3 className="text-2xl font-black text-slate-600 mt-1">{descartados.length}</h3>
-            <p className="text-xs text-slate-400 mt-0.5">Duplicados o cancelados</p>
+            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Descartados</p>
+            <h3 className="text-2xl font-black text-slate-600 mt-0.5">{descartados.length}</h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">Duplicados o cancelados</p>
           </div>
-          <div className="p-3 bg-slate-50 text-slate-400 rounded-xl">
-            <XCircle className="w-6 h-6" />
+          <div className="p-2.5 bg-slate-50 text-slate-400 rounded-xl">
+            <XCircle className="w-5 h-5" />
           </div>
-        </div>
+        </button>
       </div>
 
-      {/* Zona de Pegado / Subida Interactiva */}
-      <div className="bg-white rounded-3xl border-2 border-dashed border-indigo-200/80 hover:border-indigo-400 transition-colors p-6 shadow-sm">
+      {/* Zona Compacta de Pegado / Subida Interactiva */}
+      <div className="bg-white rounded-2xl border border-dashed border-indigo-200 hover:border-indigo-400 transition-colors px-4 py-3 shadow-sm">
         <input
           ref={fileInputRef}
           type="file"
@@ -979,17 +1142,22 @@ export default function AgenteGastosWhatsAppView({
         {!pastedImage ? (
           <div
             onClick={() => fileInputRef.current?.click()}
-            className="flex flex-col items-center justify-center py-6 text-center cursor-pointer group"
+            className="flex flex-wrap items-center justify-between gap-3 py-1 cursor-pointer group"
           >
-            <div className="w-14 h-14 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
-              <Upload className="w-7 h-7" />
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 bg-indigo-50 text-indigo-600 rounded-xl flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                <Upload className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-800">
+                  Haz clic o presiona <kbd className="px-1.5 py-0.5 bg-slate-100 border rounded text-[11px] font-mono text-slate-700">Cmd+V</kbd> para pegar captura del chat
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Zelle, SPEI, PayPal, Binance, tarjetas o recibos (PNG, JPG, WebP)
+                </p>
+              </div>
             </div>
-            <p className="text-sm font-bold text-slate-800">
-              Haz clic para seleccionar o presiona <kbd className="px-2 py-0.5 bg-slate-100 border rounded text-xs font-mono text-slate-700">Cmd+V</kbd> para pegar captura del chat
-            </p>
-            <p className="text-xs text-slate-400 mt-1">
-              Soporta capturas de Zelle, transferencias SPEI, Binance, cheques o facturas (PNG, JPG, WebP)
-            </p>
+            <span className="text-xs font-bold text-[#0070c0] group-hover:underline">Seleccionar archivo →</span>
           </div>
         ) : (
           <div className="space-y-4">
@@ -1107,84 +1275,481 @@ export default function AgenteGastosWhatsAppView({
         )}
       </div>
 
-      {/* Barra de Filtros y Búsqueda */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
-        <div className="flex flex-wrap gap-1.5">
-          <button
-            onClick={() => setActiveTab('TODOS')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors ${
-              activeTab === 'TODOS'
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            Todos ({totalComprobantes})
-          </button>
-          <button
-            onClick={() => setActiveTab('PENDIENTES')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 ${
-              activeTab === 'PENDIENTES'
-                ? 'bg-amber-500 text-white'
-                : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-            }`}
-          >
-            <Clock className="w-3.5 h-3.5" /> Pendientes ({pendientes.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('CONCILIADOS')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 ${
-              activeTab === 'CONCILIADOS'
-                ? 'bg-emerald-600 text-white'
-                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-            }`}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" /> Conciliados ({conciliados.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('EGRESOS')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors ${
-              activeTab === 'EGRESOS'
-                ? 'bg-rose-600 text-white'
-                : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
-            }`}
-          >
-            Egresos
-          </button>
-          <button
-            onClick={() => setActiveTab('INGRESOS')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors ${
-              activeTab === 'INGRESOS'
-                ? 'bg-blue-600 text-white'
-                : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
-            }`}
-          >
-            Ingresos
-          </button>
+      {/* Barra de Filtros, Fecha, Buscador, Excel y Selector de Vista */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+        <div className="p-3.5 border-b border-slate-100 space-y-3">
+          {/* Fila 1: Estatus + Tipo + Acciones de exportación y vista */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setStatusFilter('PENDIENTES')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                  statusFilter === 'PENDIENTES'
+                    ? 'bg-amber-500 text-white shadow-sm'
+                    : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" /> Pendientes ({pendientes.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('CONCILIADOS')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                  statusFilter === 'CONCILIADOS'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" /> Conciliados ({conciliados.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('TODOS')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  statusFilter === 'TODOS'
+                    ? 'bg-[#00015c] text-white shadow-sm'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                Todos ({totalComprobantes})
+              </button>
+              {descartados.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('DESCARTADOS')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                    statusFilter === 'DESCARTADOS'
+                      ? 'bg-slate-700 text-white shadow-sm'
+                      : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                  }`}
+                >
+                  Descartados ({descartados.length})
+                </button>
+              )}
+
+              <span className="h-5 w-px bg-slate-200 mx-1 hidden sm:inline-block" />
+
+              {/* Tipo combinable (Todos / Ingresos / Egresos) */}
+              <div className="inline-flex bg-slate-100 p-0.5 rounded-xl">
+                {(
+                  [
+                    { id: 'TODOS', label: 'Todos' },
+                    { id: 'INGRESO', label: 'Ingresos' },
+                    { id: 'EGRESO', label: 'Egresos' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTipoFilter(t.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      tipoFilter === t.id
+                        ? t.id === 'INGRESO'
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : t.id === 'EGRESO'
+                            ? 'bg-rose-600 text-white shadow-sm'
+                            : 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                disabled={comprobantesFiltrados.length === 0}
+                className="h-8 px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                title="Descargar los registros filtrados actuales en Excel (.xlsx)"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                Excel ({comprobantesFiltrados.length})
+              </button>
+
+              <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                    viewMode === 'table' ? 'bg-white text-[#00015c] shadow-sm' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                  title="Vista Tabla (recomendada)"
+                >
+                  <LayoutList className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('cards')}
+                  className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                    viewMode === 'cards' ? 'bg-white text-[#00015c] shadow-sm' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                  title="Vista Tarjetas"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Fila 2: Buscador + Filtro de Fecha real */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Buscar por folio, beneficiario, pagador, nota, banco, referencia o factura..."
+                className="w-full h-9 pl-9 pr-3 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:bg-white focus:ring-2 focus:ring-[#0070c0]/20 focus:border-[#0070c0]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex items-center">
+                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+                <select
+                  value={dateFilter}
+                  onChange={(e) => setDateFilter(e.target.value as any)}
+                  className={`h-9 pl-8 pr-3 rounded-xl border text-xs font-semibold outline-none cursor-pointer transition-colors ${
+                    dateFilter !== 'all'
+                      ? 'border-[#0070c0] bg-blue-50/70 text-[#00015c]'
+                      : 'border-slate-200 bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <option value="all">Fecha: Todo el tiempo</option>
+                  <option value="this_month">Este mes</option>
+                  <option value="last_month">Mes pasado</option>
+                  <option value="3m">Últimos 3 meses</option>
+                  <option value="6m">Últimos 6 meses</option>
+                  <option value="this_year">Este año</option>
+                  <option value="custom">Rango personalizado...</option>
+                </select>
+              </div>
+
+              {dateFilter === 'custom' && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={customFrom}
+                    onChange={(e) => setCustomFrom(e.target.value)}
+                    className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 outline-none focus:border-[#0070c0]"
+                    title="Desde"
+                  />
+                  <span className="text-xs text-slate-400">a</span>
+                  <input
+                    type="date"
+                    value={customTo}
+                    onChange={(e) => setCustomTo(e.target.value)}
+                    className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 outline-none focus:border-[#0070c0]"
+                    title="Hasta"
+                  />
+                </div>
+              )}
+
+              {(dateFilter !== 'all' || tipoFilter !== 'TODOS' || searchTerm.trim()) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateFilter('all');
+                    setCustomFrom('');
+                    setCustomTo('');
+                    setTipoFilter('TODOS');
+                    setSearchTerm('');
+                  }}
+                  className="h-9 px-2.5 rounded-xl text-[11px] font-bold text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  Limpiar filtros
+                </button>
+              )}
+            </div>
+          </div>
         </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Buscar por nombre, nota, banco..."
-            className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-          />
-        </div>
-      </div>
+        {/* Vista Principal: TABLA EJECUTIVA (o Tarjetas opcionales) */}
+        {comprobantesFiltrados.length === 0 ? (
+          <div className="p-12 text-center">
+            <MessageSquare className="w-11 h-11 text-slate-300 mx-auto mb-3" />
+            <h4 className="text-sm font-bold text-slate-700">No hay comprobantes con estos filtros</h4>
+            <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
+              {statusFilter === 'PENDIENTES' && pendientes.length === 0
+                ? '¡Todo conciliado al día! Cambia a la pestaña "Conciliados" o "Todos" para consultar el histórico.'
+                : 'Prueba cambiando el filtro de fecha, estatus o el texto del buscador.'}
+            </p>
+          </div>
+        ) : viewMode === 'table' ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 text-slate-500 border-b border-slate-200 text-[11px] uppercase tracking-wider">
+                  <th className="py-3 px-4 font-bold">Folio / Fecha</th>
+                  <th className="py-3 px-3 font-bold">Tipo / Medio</th>
+                  <th className="py-3 px-3 font-bold">Origen → Beneficiario / Nota</th>
+                  <th className="py-3 px-3 font-bold">Referencia</th>
+                  <th className="py-3 px-3 font-bold text-right">Monto</th>
+                  <th className="py-3 px-3 font-bold">Estatus / Vínculo ERP</th>
+                  <th className="py-3 px-4 font-bold text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {comprobantesFiltrados.map((comp) => {
+                  const esEgreso = comp.tipo === 'EGRESO';
+                  const esConciliado = comp.estado === 'CONCILIADO';
+                  const esDescartado = comp.estado === 'DESCARTADO';
+                  const recSug = !esConciliado && !esDescartado && esEgreso
+                    ? detectRecurringPayableCandidate(comp, store.comprobantes)
+                    : null;
+                  const showRecBadge = Boolean(!esConciliado && !esDescartado && esEgreso && (comp.sugerir_cxp_recurrente || recSug?.sugerir));
 
-      {/* Grid de Tarjetas de Comprobantes Extraídos */}
-      {comprobantesFiltrados.length === 0 ? (
-        <div className="bg-white rounded-3xl p-12 text-center border border-slate-100 shadow-sm">
-          <MessageSquare className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-          <h4 className="text-base font-bold text-slate-700">No hay comprobantes en esta vista</h4>
-          <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-            Sube o pega una captura con el botón superior, o envía una imagen al número técnico de WhatsApp para que el agente la procese automáticamente.
-          </p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  return (
+                    <tr
+                      key={comp.id}
+                      className={`transition-colors align-top ${
+                        esDescartado
+                          ? 'bg-slate-50/60 opacity-60'
+                          : esConciliado
+                            ? 'hover:bg-emerald-50/30'
+                            : 'hover:bg-blue-50/30'
+                      }`}
+                    >
+                      {/* Folio / Fecha */}
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono font-bold text-[#00015c] text-[11px]">{comp.folio}</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {comp.fecha}
+                          {comp.hora && comp.hora !== '00:00' ? ` · ${comp.hora}` : ''}
+                        </div>
+                        {(comp.url_pdf || comp.url_xml || comp.origen_fiscal === 'NACIONAL_CFDI') && (
+                          <div className="flex items-center gap-1 mt-1">
+                            {comp.origen_fiscal === 'NACIONAL_CFDI' && (
+                              <span className="px-1.5 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 text-[9px] font-bold rounded">
+                                CFDI
+                              </span>
+                            )}
+                            {comp.url_pdf && (
+                              <a
+                                href={comp.url_pdf}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[9px] font-bold rounded"
+                              >
+                                PDF
+                              </a>
+                            )}
+                            {comp.url_xml && (
+                              <a
+                                href={comp.url_xml}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-1.5 py-0.5 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[9px] font-bold rounded"
+                              >
+                                XML
+                              </a>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Tipo / Medio */}
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-0.5 text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase ${
+                            esEgreso ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-blue-700'
+                          }`}
+                        >
+                          {esEgreso ? <ArrowDownRight className="w-3 h-3" /> : <ArrowUpRight className="w-3 h-3" />}
+                          {comp.tipo}
+                        </span>
+                        <div className="text-[11px] font-semibold text-slate-700 mt-1">{comp.medio_pago}</div>
+                        {comp.banco && comp.banco !== comp.medio_pago && (
+                          <div className="text-[10px] text-slate-400">{comp.banco}</div>
+                        )}
+                      </td>
+
+                      {/* Origen -> Beneficiario / Nota */}
+                      <td className="py-3 px-3 max-w-[300px]">
+                        <div className="font-bold text-slate-900 leading-snug">{comp.destinatario}</div>
+                        <div className="text-[11px] text-slate-500">
+                          De: <span className="font-semibold text-slate-700">{comp.pagador}</span>
+                        </div>
+                        {comp.nota_whatsapp && (
+                          <p
+                            className="text-[11px] text-indigo-800 bg-indigo-50/70 border border-indigo-100 rounded-md px-2 py-0.5 mt-1 line-clamp-2 italic"
+                            title={comp.nota_whatsapp}
+                          >
+                            &ldquo;{comp.nota_whatsapp}&rdquo;
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          {comp.proyecto_nombre && (
+                            <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 text-[10px] font-semibold rounded">
+                              {comp.proyecto_nombre}
+                            </span>
+                          )}
+                          {comp.proveedor_nombre && (
+                            <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 text-[10px] font-medium rounded">
+                              Sug: {comp.proveedor_nombre}
+                            </span>
+                          )}
+                          {showRecBadge && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleOpenConciliarModal(comp);
+                                setConciliarModo('NUEVA_CXP');
+                                setTipoEditado('EGRESO');
+                                setNuevaCxpRecurrente(true);
+                              }}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#00015c]/10 hover:bg-[#00015c] text-[#00015c] hover:text-white text-[10px] font-bold transition-colors cursor-pointer"
+                              title="Programar como Cuenta por Pagar Recurrente"
+                            >
+                              <Repeat className="w-2.5 h-2.5" /> Programar CXP
+                            </button>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Referencia */}
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1 max-w-[165px]">
+                          <span
+                            className="font-mono text-[11px] font-semibold text-slate-700 truncate"
+                            title={comp.referencia}
+                          >
+                            {comp.referencia}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(comp.referencia, comp.id)}
+                            className="p-1 text-slate-400 hover:text-[#0070c0] rounded shrink-0 cursor-pointer"
+                            title="Copiar referencia"
+                          >
+                            {copiedRef === comp.id ? (
+                              <Check className="w-3 h-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
+                        </div>
+                      </td>
+
+                      {/* Monto */}
+                      <td className="py-3 px-3 text-right whitespace-nowrap">
+                        <div className="font-mono font-black text-slate-900 text-sm">
+                          ${comp.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          <span className="text-[10px] font-bold text-slate-500 ml-1">{comp.moneda}</span>
+                        </div>
+                        {comp.monto_mxn && comp.tipo_cambio && (
+                          <div className="text-[10px] font-mono text-emerald-700 font-semibold mt-0.5">
+                            ${comp.monto_mxn.toLocaleString('en-US', { minimumFractionDigits: 2 })} MXN (TC {comp.tipo_cambio})
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Estatus / Vínculo ERP */}
+                      <td className="py-3 px-3">
+                        {esConciliado ? (
+                          <div className="space-y-1">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                              <CheckCircle2 className="w-3 h-3 text-emerald-600" /> Conciliado
+                            </span>
+                            <div className="text-[11px] font-semibold text-slate-700 leading-tight">
+                              {comp.factura_folio
+                                ? `CXC ${comp.factura_folio}`
+                                : comp.cuenta_por_pagar_folio
+                                  ? `CXP ${comp.cuenta_por_pagar_folio}`
+                                  : 'Flujo Directo'}
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              Rep: {comp.fecha}
+                              {comp.cuenta_por_pagar_folio && (
+                                <>
+                                  {' · '}
+                                  <a href="/cuentas-por-pagar" className="text-[#0070c0] hover:underline font-semibold">
+                                    Ver CXP ↗
+                                  </a>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        ) : esDescartado ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold">
+                            Descartado
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                            <Clock className="w-3 h-3 text-amber-600" /> Pendiente
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Acciones */}
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {!esConciliado && !esDescartado && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenConciliarModal(comp)}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-xs transition-colors cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3 h-3" /> Conciliar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDescartar(comp)}
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-600 transition-colors cursor-pointer"
+                                title="Descartar comprobante"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+
+                          {esConciliado && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleReactivar(comp, true)}
+                                className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#00015c] border border-blue-200 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                title="Reabrir y abrir el modal para editar o reasignar"
+                              >
+                                <Pencil className="w-3 h-3 text-[#0070c0]" /> Editar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleReactivar(comp, false)}
+                                className="px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                title="Regresar a Pendiente"
+                              >
+                                <RotateCcw className="w-3 h-3" /> Reabrir
+                              </button>
+                            </>
+                          )}
+
+                          {esDescartado && (
+                            <button
+                              type="button"
+                              onClick={() => handleReactivar(comp, false)}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Reactivar
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
           {comprobantesFiltrados.map((comp) => {
             const esEgreso = comp.tipo === 'EGRESO';
             const esConciliado = comp.estado === 'CONCILIADO';
@@ -1454,12 +2019,20 @@ export default function AgenteGastosWhatsAppView({
                   {esConciliado && (
                     <div className="w-full flex justify-between items-center text-xs text-slate-400">
                       <span>✓ Registro completado en ERP</span>
-                      <button
-                        onClick={() => handleReactivar(comp)}
-                        className="text-[11px] text-indigo-600 hover:underline font-semibold"
-                      >
-                        Reabrir
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => handleReactivar(comp, true)}
+                          className="text-[11px] text-[#0070c0] hover:underline font-bold cursor-pointer"
+                        >
+                          Editar
+                        </button>
+                        <button
+                          onClick={() => handleReactivar(comp, false)}
+                          className="text-[11px] text-indigo-600 hover:underline font-semibold cursor-pointer"
+                        >
+                          Reabrir
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1468,6 +2041,7 @@ export default function AgenteGastosWhatsAppView({
           })}
         </div>
       )}
+      </div>
 
       {/* Modal de Conciliación en 1 Clic */}
       {selectedComprobante && (() => {

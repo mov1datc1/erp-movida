@@ -247,35 +247,37 @@ export default function ContableClient({
           </button>
         </div>
         
-        {/* Global Filters */}
-        <div className="flex gap-3 pb-2 md:pb-3 px-2 md:px-0">
-          <select
-            value={anio}
-            onChange={(e) => setAnio(e.target.value)}
-            className="rounded-xl border border-slate-200 px-3 py-1.5 text-sm shadow-sm focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all font-medium text-slate-700 bg-slate-50"
-          >
-            {years.map(y => <option key={y} value={y}>{y}</option>)}
-          </select>
-          <select
-            value={mes}
-            onChange={(e) => setMes(e.target.value)}
-            className="rounded-xl border border-slate-200 px-3 py-1.5 text-sm shadow-sm focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all font-medium text-slate-700 bg-slate-50"
-          >
-            <option value="">Todo el año</option>
-            <option value="1">Enero</option>
-            <option value="2">Febrero</option>
-            <option value="3">Marzo</option>
-            <option value="4">Abril</option>
-            <option value="5">Mayo</option>
-            <option value="6">Junio</option>
-            <option value="7">Julio</option>
-            <option value="8">Agosto</option>
-            <option value="9">Septiembre</option>
-            <option value="10">Octubre</option>
-            <option value="11">Noviembre</option>
-            <option value="12">Diciembre</option>
-          </select>
-        </div>
+        {/* Global Filters (solo para pestañas de reportes mensuales; Buzón A20 tiene su propio filtro completo de fechas) */}
+        {activeTab !== 'gastos-ia' && (
+          <div className="flex gap-3 pb-2 md:pb-3 px-2 md:px-0">
+            <select
+              value={anio}
+              onChange={(e) => setAnio(e.target.value)}
+              className="rounded-xl border border-slate-200 px-3 py-1.5 text-sm shadow-sm focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all font-medium text-slate-700 bg-slate-50"
+            >
+              {years.map(y => <option key={y} value={y}>{y}</option>)}
+            </select>
+            <select
+              value={mes}
+              onChange={(e) => setMes(e.target.value)}
+              className="rounded-xl border border-slate-200 px-3 py-1.5 text-sm shadow-sm focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all font-medium text-slate-700 bg-slate-50"
+            >
+              <option value="">Todo el año</option>
+              <option value="1">Enero</option>
+              <option value="2">Febrero</option>
+              <option value="3">Marzo</option>
+              <option value="4">Abril</option>
+              <option value="5">Mayo</option>
+              <option value="6">Junio</option>
+              <option value="7">Julio</option>
+              <option value="8">Agosto</option>
+              <option value="9">Septiembre</option>
+              <option value="10">Octubre</option>
+              <option value="11">Noviembre</option>
+              <option value="12">Diciembre</option>
+            </select>
+          </div>
+        )}
       </div>
 
       {/* Tab Content */}
