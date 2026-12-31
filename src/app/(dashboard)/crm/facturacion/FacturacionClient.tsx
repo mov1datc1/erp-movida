@@ -1,7 +1,16 @@
 'use client';
 
 import React, { useState, useMemo, useRef } from 'react';
-import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt, FlaskConical, RotateCcw } from "lucide-react";
+import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt, FlaskConical, RotateCcw, Eye, Building2 } from "lucide-react";
+import * as XLSX from 'xlsx';
+import {
+  EstadoCuentaPreviewModal,
+  StatementDocumentBody,
+  buildStatementData,
+  exportStatementToExcel,
+  type StatementPeriod,
+  type StatementStatusFilter,
+} from '@/components/fiscal/EstadoCuentaCliente';
 import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, timbrarComplementoPagoREP, reenviarComplementoPagoREP, revertirPruebaSandboxCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, generarFacturaRecurrenteIndividualAction, type TimbradoItemOverride } from './actions';
 import { registrarPagoParcialCxC } from '@/app/actions/pagos';
 import QRCode from 'react-qr-code';
@@ -183,7 +192,13 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
   const [searchTerm, setSearchTerm] = useState('');
   const [dateFilter, setDateFilter] = useState('all');
   const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
-  const [printMode, setPrintMode] = useState<'none' | 'invoice' | 'table'>('none');
+  const [printMode, setPrintMode] = useState<'none' | 'invoice' | 'table' | 'statement'>('none');
+
+  // Estado de Cuenta / Corte por Cliente (Historial General + Modal Vista Previa)
+  const [isStatementModalOpen, setIsStatementModalOpen] = useState(false);
+  const [statementClienteId, setStatementClienteId] = useState<string>('ALL');
+  const [statementPeriod, setStatementPeriod] = useState<StatementPeriod>('3m');
+  const [statementStatus, setStatementStatus] = useState<StatementStatusFilter>('all');
   
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -646,9 +661,22 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
       } else if (activeTab === 'mx') {
         if (!f.es_mx) return false; // Solo MX
       } else {
-        // historial
-        if (f.requiere_cfdi && f.estatus_cfdi !== 'FACTURADO' && f.estatus_cfdi !== 'CANCELADO') return false; // Borradores no van al historial
-        if (!f.es_usa && !f.es_mx && (f.estatus === 'PENDIENTE' || f.estatus === 'VENCIDA' || f.estatus === 'PAGADA_PARCIALMENTE')) return false;
+        // Historial General: muestra todos los documentos vigentes (pagadas y pendientes) respetando el corte de cliente/periodo/estatus
+        if (f.estatus === 'CANCELADA') return false;
+        if (f.requiere_cfdi && f.estatus_cfdi === 'CANCELADO') return false;
+        if (statementClienteId !== 'ALL' && f.cliente_id !== statementClienteId) return false;
+        if (statementPeriod !== 'all') {
+          const d = new Date(f.fecha_emision);
+          const cutoff = new Date();
+          if (statementPeriod === '3m') cutoff.setMonth(cutoff.getMonth() - 3);
+          else if (statementPeriod === '6m') cutoff.setMonth(cutoff.getMonth() - 6);
+          else if (statementPeriod === '1y') cutoff.setFullYear(cutoff.getFullYear() - 1);
+          cutoff.setHours(0, 0, 0, 0);
+          if (d < cutoff) return false;
+        }
+        const isPaidRow = f.estatus === 'PAGADA' || Number(f.monto_total || 0) - Number(f.monto_pagado || 0) <= 0.05;
+        if (statementStatus === 'pagadas' && !isPaidRow) return false;
+        if (statementStatus === 'pendientes' && isPaidRow) return false;
       }
 
       // Date Filter
@@ -669,12 +697,39 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
             break;
           case '3m': if (diffDays > 90) return false; break;
           case '6m': if (diffDays > 180) return false; break;
+          case '1y': if (diffDays > 365) return false; break;
         }
       }
 
       return true;
     });
-  }, [facturas, searchTerm, activeTab, dateFilter]);
+  }, [facturas, searchTerm, activeTab, dateFilter, statementClienteId, statementPeriod, statementStatus]);
+
+  const statementClientesOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of facturas) {
+      if (f.estatus === 'CANCELADA') continue;
+      counts.set(f.cliente_id, (counts.get(f.cliente_id) || 0) + 1);
+    }
+    return clientes
+      .filter((c) => counts.has(c.id))
+      .map((c) => ({ ...c, count: counts.get(c.id) || 0 }))
+      .sort((a, b) => (a.empresa || a.nombre).localeCompare(b.empresa || b.nombre));
+  }, [facturas, clientes]);
+
+  const statementSelectedCliente = useMemo(
+    () => (statementClienteId === 'ALL' ? null : clientes.find((c) => c.id === statementClienteId) || null),
+    [clientes, statementClienteId]
+  );
+
+  const statementClienteLabel = statementSelectedCliente
+    ? statementSelectedCliente.razon_social || statementSelectedCliente.empresa || statementSelectedCliente.nombre
+    : 'Todos los Clientes (Corte General)';
+
+  const statementData = useMemo(
+    () => buildStatementData(facturas, statementClienteId, statementPeriod, statementStatus),
+    [facturas, statementClienteId, statementPeriod, statementStatus]
+  );
 
   const emptyFormData = {
     cliente_id: '',
@@ -789,6 +844,16 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
   };
 
   const handlePrintTable = () => {
+    if (activeTab === 'historial') {
+      const safeClient = statementClienteLabel
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 28);
+      handlePrintStatement(`Estado_Cuenta_${safeClient || 'General'}_${statementPeriod}_${new Date().toISOString().slice(0, 10)}`);
+      return;
+    }
     setPrintMode('table');
     setTimeout(() => {
       window.print();
@@ -796,19 +861,53 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
     }, 100);
   };
 
+  const handlePrintStatement = (docTitle: string) => {
+    const originalTitle = document.title;
+    document.title = docTitle;
+    setPrintMode('statement');
+    setTimeout(() => {
+      window.print();
+      setPrintMode('none');
+      document.title = originalTitle;
+    }, 180);
+  };
+
   const handleExportCSV = () => {
-    let csv = 'Folio,Cliente,Empresa,Monto,Estatus,Emisión,Vencimiento\n';
-    filteredFacturas.forEach(f => {
-      csv += `${f.folio},"${f.cliente.nombre}","${f.cliente.empresa || ''}",${f.monto_total},${f.estatus},${new Date(f.fecha_emision).toLocaleDateString()},${f.fecha_vencimiento ? new Date(f.fecha_vencimiento).toLocaleDateString() : ''}\n`;
+    if (activeTab === 'historial') {
+      exportStatementToExcel({
+        clienteLabel: statementClienteLabel,
+        clienteRfc: statementSelectedCliente?.rfc_taxid,
+        period: statementPeriod,
+        statusFilter: statementStatus,
+        data: statementData,
+      });
+      return;
+    }
+    const rows = filteredFacturas.map((f) => {
+      const pagado = f.estatus === 'PAGADA' ? Math.max(Number(f.monto_pagado || 0), Number(f.monto_total || 0)) : Number(f.monto_pagado || 0);
+      const saldo = f.estatus === 'PAGADA' ? 0 : Math.max(0, Number((f.monto_total - pagado).toFixed(2)));
+      return {
+        Folio: f.folio,
+        Cliente: f.cliente.nombre,
+        Empresa: f.cliente.empresa || '',
+        Concepto: f.descripcion || '',
+        Moneda: f.es_usa ? 'USD' : 'MXN',
+        Monto_Total: Number(f.monto_total || 0),
+        Pagado: pagado,
+        Saldo_Pendiente: saldo,
+        Estatus: f.estatus,
+        Emision: new Date(f.fecha_emision).toLocaleDateString('es-MX'),
+        Vencimiento: f.fecha_vencimiento ? new Date(f.fecha_vencimiento).toLocaleDateString('es-MX') : '',
+      };
     });
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `Cuentas_por_Cobrar_${new Date().getTime()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 16 }, { wch: 24 }, { wch: 24 }, { wch: 36 }, { wch: 8 },
+      { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 14 }, { wch: 13 }, { wch: 13 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, 'Facturación');
+    XLSX.writeFile(wb, `Facturacion_${activeTab}_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
   const handleSaveFavorito = async () => {
@@ -867,7 +966,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
   };
 
   return (
-    <div className={`space-y-6 print:space-y-0 ${printMode === 'invoice' ? 'print-invoice-mode' : printMode === 'table' ? 'print-table-mode' : ''}`}>
+    <div className={`space-y-6 print:space-y-0 ${printMode === 'invoice' ? 'print-invoice-mode' : printMode === 'table' ? 'print-table-mode' : printMode === 'statement' ? 'print-statement-mode' : ''}`}>
       {/* Global Toast Notification (siempre visible por encima de todos los modales CFDI/REP) */}
       {notification.show && (
         <div
@@ -898,10 +997,22 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
         @media print {
           .print-invoice-mode .print-table-wrapper { display: none !important; }
           .print-invoice-mode .print-cards { display: none !important; }
+          .print-invoice-mode .print-statement-wrapper { display: none !important; }
           
           .print-table-mode .print-invoice-wrapper { display: none !important; }
+          .print-table-mode .print-statement-wrapper { display: none !important; }
           .print-table-mode .print-cards { display: none !important; }
           .print-table-mode .print-header { display: none !important; }
+
+          .print-statement-mode .print-table-wrapper { display: none !important; }
+          .print-statement-mode .print-invoice-wrapper { display: none !important; }
+          .print-statement-mode .print-cards { display: none !important; }
+          .print-statement-mode .print-header { display: none !important; }
+          .print-statement-mode .print-statement-wrapper {
+            display: block !important;
+            margin: 0 !important;
+            padding: 0 !important;
+          }
           
           @page { size: letter portrait; margin: 10mm; }
           html, body {
@@ -975,12 +1086,12 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
       </div>
 
       <div className="bg-surface rounded-3xl border border-slate-100 card-shadow overflow-hidden print-table-wrapper">
-        {/* Tabs and Actions */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between border-b border-slate-100 bg-slate-50/50">
-          <div className="flex px-6 pt-2 gap-2 overflow-x-auto hide-scrollbar">
+        {/* Fila 1: Pestañas de navegación a ancho completo (sin recortes ni botones encimados) */}
+        <div className="border-b border-slate-100 bg-slate-50/60 print:hidden">
+          <div className="flex px-4 sm:px-6 pt-2 gap-1 sm:gap-2 overflow-x-auto hide-scrollbar">
             <button
               onClick={() => setActiveTab('por_cobrar')}
-              className={`px-6 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${
+              className={`px-4 sm:px-5 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'por_cobrar' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
               }`}
             >
@@ -988,7 +1099,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
             </button>
             <button
               onClick={() => setActiveTab('facturacion')}
-              className={`px-6 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${
+              className={`px-4 sm:px-5 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'facturacion' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
               }`}
             >
@@ -996,7 +1107,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
             </button>
             <button
               onClick={() => setActiveTab('usa')}
-              className={`px-6 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${
+              className={`px-4 sm:px-5 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'usa' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
               }`}
             >
@@ -1004,7 +1115,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
             </button>
             <button
               onClick={() => setActiveTab('mx')}
-              className={`px-6 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${
+              className={`px-4 sm:px-5 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'mx' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
               }`}
             >
@@ -1012,15 +1123,80 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
             </button>
             <button
               onClick={() => setActiveTab('historial')}
-              className={`px-6 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-                activeTab === 'historial' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+              className={`px-4 sm:px-5 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'historial' ? 'border-[#00015c] text-[#00015c]' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
               }`}
             >
-              Historial General
+              Historial General & Cortes
             </button>
           </div>
-          
-          <div className="flex items-center gap-2.5 px-6 py-3 lg:py-0 flex-wrap">
+        </div>
+
+        {/* Fila 2: Buscador + Filtro de fecha a la izquierda | Botones de acción en una sola línea a la derecha */}
+        <div className="p-4 border-b border-slate-100 flex flex-wrap gap-3 items-center justify-between print:hidden">
+          <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input 
+                type="text" 
+                placeholder="Buscar por folio o cliente..." 
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full h-9 pl-9 pr-3 bg-white border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-primary focus:border-primary outline-none transition-all"
+              />
+            </div>
+
+            {activeTab !== 'historial' && (
+              <div className="relative shrink-0">
+                <button 
+                  onClick={() => setIsFilterMenuOpen(!isFilterMenuOpen)}
+                  className={`h-9 flex items-center gap-2 px-3.5 bg-white border rounded-lg text-xs font-semibold transition-colors shadow-sm whitespace-nowrap cursor-pointer ${dateFilter !== 'all' ? 'border-primary text-primary bg-primary/5' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
+                >
+                  <Filter className="w-3.5 h-3.5" />
+                  Filtro de Fecha
+                </button>
+                
+                {isFilterMenuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setIsFilterMenuOpen(false)}></div>
+                    <div className="absolute left-0 mt-2 w-48 bg-white border border-slate-100 rounded-xl shadow-xl z-50 overflow-hidden animate-in fade-in zoom-in-95">
+                      <div className="py-1">
+                        {[
+                          { id: 'all', label: 'Todo el tiempo' },
+                          { id: '7d', label: 'Últimos 7 días' },
+                          { id: '15d', label: 'Últimos 15 días' },
+                          { id: 'this_month', label: 'Este mes' },
+                          { id: 'last_month', label: 'Mes pasado' },
+                          { id: '3m', label: 'Últimos 3 meses' },
+                          { id: '6m', label: 'Últimos 6 meses' },
+                          { id: '1y', label: 'Último año' },
+                        ].map(opt => (
+                          <button
+                            key={opt.id}
+                            onClick={() => { setDateFilter(opt.id); setIsFilterMenuOpen(false); }}
+                            className={`w-full text-left px-4 py-2 text-xs transition-colors ${dateFilter === opt.id ? 'bg-primary/10 text-primary font-bold' : 'text-slate-600 hover:bg-slate-50'}`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 flex-nowrap overflow-x-auto hide-scrollbar">
+            <button
+              type="button"
+              onClick={() => setIsStatementModalOpen(true)}
+              className="h-9 px-3 rounded-lg bg-[#00015c] hover:bg-[#0070c0] text-white text-xs font-bold transition-colors shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              title="Generar Estado de Cuenta / Corte de facturas pagadas y pendientes por cliente"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#58b7ff]" />
+              Estado de Cuenta
+            </button>
             <button
               type="button"
               disabled={isRunningRecurrencia}
@@ -1034,71 +1210,173 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                   showNotification(res.error || 'Error al revisar recurrentes', 'error');
                 }
               }}
-              className="text-[#00015c] hover:bg-blue-50 bg-blue-50/70 border border-blue-200 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              className="h-9 text-[#00015c] hover:bg-blue-100/70 bg-blue-50/80 border border-blue-200 px-3 rounded-lg text-xs font-bold transition-colors shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
               title="Revisar y autogenerar las facturas recurrentes que correspondan hoy"
             >
               {isRunningRecurrencia ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Repeat className="w-3.5 h-3.5 text-[#0070c0]" />}
               Recurrentes ({activeRecurringCount})
             </button>
-            <button onClick={handleExportCSV} className="text-slate-600 hover:text-success bg-white border border-slate-200 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors shadow-sm flex items-center gap-1.5">
-              <FileSpreadsheet className="w-4 h-4" /> Excel
+            <button
+              type="button"
+              onClick={handleExportCSV}
+              className="h-9 text-slate-700 hover:text-emerald-700 hover:border-emerald-300 bg-white border border-slate-200 px-3 rounded-lg text-xs font-semibold transition-colors shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" /> Excel
             </button>
-            <button onClick={handlePrintTable} className="text-slate-600 hover:text-danger bg-white border border-slate-200 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors shadow-sm flex items-center gap-1.5">
-              <Printer className="w-4 h-4" /> PDF
+            <button
+              type="button"
+              onClick={handlePrintTable}
+              className="h-9 text-slate-700 hover:text-rose-700 hover:border-rose-300 bg-white border border-slate-200 px-3 rounded-lg text-xs font-semibold transition-colors shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5 text-rose-600" /> PDF
             </button>
           </div>
         </div>
 
-        <div className="p-4 border-b border-slate-100 flex flex-wrap gap-4 items-center">
-          <div className="relative flex-1 min-w-[250px] max-w-md">
-            <Search className="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input 
-              type="text" 
-              placeholder="Buscar por folio o cliente..." 
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-primary focus:border-primary outline-none transition-all"
-            />
-          </div>
+        {/* Panel de Corte / Estado de Cuenta integrado en Historial General */}
+        {activeTab === 'historial' && (
+          <div className="p-4 sm:p-5 bg-gradient-to-r from-[#00015c]/[0.03] via-slate-50 to-[#0070c0]/[0.05] border-b border-slate-200 space-y-4 print:hidden">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              {/* Selector de Cliente */}
+              <div className="flex-1 min-w-[220px] max-w-sm">
+                <label className="block text-[10px] font-extrabold uppercase tracking-wider text-[#00015c] mb-1">
+                  <span className="inline-flex items-center gap-1">
+                    <Building2 className="w-3 h-3 text-[#0070c0]" /> Corte por Cliente
+                  </span>
+                </label>
+                <select
+                  value={statementClienteId}
+                  onChange={(e) => setStatementClienteId(e.target.value)}
+                  className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 shadow-sm outline-none focus:border-[#0070c0]"
+                >
+                  <option value="ALL">
+                    Todos los clientes ({facturas.filter((f) => f.estatus !== 'CANCELADA').length} facturas)
+                  </option>
+                  {statementClientesOptions.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.empresa ? `${c.nombre} — ${c.empresa}` : c.nombre} ({c.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          {/* Date Filter Dropdown */}
-          <div className="relative">
-            <button 
-              onClick={() => setIsFilterMenuOpen(!isFilterMenuOpen)}
-              className={`flex items-center gap-2 px-4 py-2 bg-white border rounded-lg text-sm font-medium transition-colors shadow-sm ${dateFilter !== 'all' ? 'border-primary text-primary bg-primary/5' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
-            >
-              <Filter className="w-4 h-4" />
-              Filtro de Fecha
-            </button>
-            
-            {isFilterMenuOpen && (
-              <>
-                <div className="fixed inset-0 z-40" onClick={() => setIsFilterMenuOpen(false)}></div>
-                <div className="absolute right-0 mt-2 w-48 bg-white border border-slate-100 rounded-xl shadow-xl z-50 overflow-hidden animate-in fade-in zoom-in-95">
-                  <div className="py-1">
-                    {[
-                      { id: 'all', label: 'Todo el tiempo' },
-                      { id: '7d', label: 'Últimos 7 días' },
-                      { id: '15d', label: 'Últimos 15 días' },
-                      { id: 'this_month', label: 'Este mes' },
-                      { id: 'last_month', label: 'Mes pasado' },
-                      { id: '3m', label: 'Últimos 3 meses' },
-                      { id: '6m', label: 'Últimos 6 meses' },
-                    ].map(opt => (
-                      <button
-                        key={opt.id}
-                        onClick={() => { setDateFilter(opt.id); setIsFilterMenuOpen(false); }}
-                        className={`w-full text-left px-4 py-2.5 text-sm transition-colors ${dateFilter === opt.id ? 'bg-primary/10 text-primary font-bold' : 'text-slate-600 hover:bg-slate-50'}`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
+              {/* Periodo 3m / 6m / 1 año / Todo */}
+              <div>
+                <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+                  Periodo de Corte
+                </label>
+                <div className="inline-flex bg-white p-0.5 rounded-xl border border-slate-200 shadow-sm">
+                  {(
+                    [
+                      { id: '3m', label: '3 meses' },
+                      { id: '6m', label: '6 meses' },
+                      { id: '1y', label: '1 año' },
+                      { id: 'all', label: 'Todo' },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setStatementPeriod(p.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                        statementPeriod === p.id
+                          ? 'bg-[#00015c] text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
                 </div>
-              </>
+              </div>
+
+              {/* Filtro de Estatus */}
+              <div>
+                <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+                  Estatus
+                </label>
+                <div className="inline-flex bg-white p-0.5 rounded-xl border border-slate-200 shadow-sm">
+                  {(
+                    [
+                      { id: 'all', label: 'Todo' },
+                      { id: 'pendientes', label: 'Pendientes' },
+                      { id: 'pagadas', label: 'Pagadas' },
+                    ] as const
+                  ).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setStatementStatus(s.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                        statementStatus === s.id
+                          ? 'bg-[#0070c0] text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Acciones directas de Vista Previa y Descarga */}
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsStatementModalOpen(true)}
+                  className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-[#00015c] to-[#0070c0] hover:opacity-95 text-white text-xs font-bold shadow-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5 text-[#58b7ff]" />
+                  Vista Previa del Corte
+                </button>
+              </div>
+            </div>
+
+            {/* KPIs rápidos del corte seleccionado */}
+            {statementData.totalsByCurrency.length > 0 && (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                {(() => {
+                  const t = statementData.primaryTotals;
+                  const multiNote = statementData.totalsByCurrency.length > 1 ? ' (MXN · ver USD en vista previa)' : '';
+                  return (
+                    <>
+                      <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5">
+                        <div className="text-[10px] font-bold uppercase text-slate-400">Facturado ({t.moneda}){multiNote}</div>
+                        <div className="text-base font-black text-[#00015c] font-mono mt-0.5">
+                          ${t.facturado.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        </div>
+                        <div className="text-[11px] text-slate-500">{t.count} facturas en corte</div>
+                      </div>
+                      <div className="bg-emerald-50/70 rounded-xl border border-emerald-200 px-3.5 py-2.5">
+                        <div className="text-[10px] font-bold uppercase text-emerald-700">Pagado</div>
+                        <div className="text-base font-black text-emerald-700 font-mono mt-0.5">
+                          ${t.pagado.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        </div>
+                        <div className="text-[11px] text-emerald-700/80">{t.pagadasCount} liquidadas ({t.porcentajeCobrado}%)</div>
+                      </div>
+                      <div className="bg-amber-50/80 rounded-xl border border-amber-200 px-3.5 py-2.5">
+                        <div className="text-[10px] font-bold uppercase text-amber-800">Saldo Pendiente</div>
+                        <div className="text-base font-black text-amber-800 font-mono mt-0.5">
+                          ${t.pendiente.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        </div>
+                        <div className="text-[11px] text-amber-800/80">{t.pendientesCount} por cobrar</div>
+                      </div>
+                      <div className={`rounded-xl border px-3.5 py-2.5 ${t.vencido > 0 ? 'bg-rose-50/80 border-rose-200' : 'bg-white border-slate-200'}`}>
+                        <div className={`text-[10px] font-bold uppercase ${t.vencido > 0 ? 'text-rose-700' : 'text-slate-400'}`}>Vencido</div>
+                        <div className={`text-base font-black font-mono mt-0.5 ${t.vencido > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                          {t.vencido > 0 ? `$${t.vencido.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : 'Al corriente'}
+                        </div>
+                        <div className={`text-[11px] ${t.vencido > 0 ? 'text-rose-700/80' : 'text-slate-500'}`}>
+                          {t.vencidasCount > 0 ? `${t.vencidasCount} vencida(s)` : 'Sin atrasos'}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
             )}
           </div>
-        </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -4254,6 +4532,32 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
             </div>
           )
         )}
+      </div>
+
+      {/* Modal interactivo de Vista Previa del Estado de Cuenta / Corte por Cliente */}
+      <EstadoCuentaPreviewModal
+        isOpen={isStatementModalOpen}
+        onClose={() => setIsStatementModalOpen(false)}
+        facturas={facturas}
+        clientes={clientes}
+        clienteId={statementClienteId}
+        setClienteId={setStatementClienteId}
+        period={statementPeriod}
+        setPeriod={setStatementPeriod}
+        statusFilter={statementStatus}
+        setStatusFilter={setStatementStatus}
+        onPrintPdf={handlePrintStatement}
+      />
+
+      {/* Bloque imprimible corporativo del Estado de Cuenta (solo visible al imprimir/guardar PDF) */}
+      <div className="hidden print-statement-wrapper">
+        <StatementDocumentBody
+          clienteObj={statementSelectedCliente}
+          clienteLabel={statementClienteLabel}
+          period={statementPeriod}
+          statusFilter={statementStatus}
+          data={statementData}
+        />
       </div>
     </div>
   );
