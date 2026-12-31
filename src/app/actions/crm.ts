@@ -289,6 +289,10 @@ export async function getClienteCompleto(id: string) {
           orderBy: { createdAt: 'desc' },
           select: { id: true, codigo: true, nombre: true, estado: true },
         },
+        servicios: {
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, codigo: true, nombre: true, tipo: true, modalidad: true, estado: true },
+        },
         facturas: {
           orderBy: { fecha_emision: 'desc' }
         },

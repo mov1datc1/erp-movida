@@ -10,6 +10,7 @@ const MODULE_META: Record<string, Omit<SidebarMenuItem, 'id'>> = {
   tareas: { name: 'Tareas', path: '/tareas', group: 'operaciones' },
   recordatorios: { name: 'Recordatorios', path: '/recordatorios', group: 'operaciones' },
   proyectos: { name: 'Proyectos', path: '/proyectos', group: 'operaciones' },
+  servicios: { name: 'Servicios', path: '/servicios', group: 'operaciones' },
   'soporte-lexlatin': { name: 'Soporte LexLatin', path: '/soporte-lexlatin', group: 'operaciones' },
   crm: { name: 'CRM / Clientes', path: '/crm/clientes', group: 'comercial' },
   oportunidades: { name: 'Oportunidades', path: '/crm/oportunidades', group: 'comercial' },

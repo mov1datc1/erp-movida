@@ -11,6 +11,7 @@ export default async function FacturacionPage() {
   let catalog: any[] = [];
   let favoritos: any[] = [];
   let proyectos: any[] = [];
+  let servicios: any[] = [];
   let facturapiMode: FacturapiMode | null = null;
   try {
     const fStatus = await getFacturapiStatus();
@@ -19,6 +20,7 @@ export default async function FacturacionPage() {
       include: {
         cliente: true,
         proyecto: { select: { id: true, nombre: true, codigo: true } },
+        servicio_cliente: { select: { id: true, nombre: true, codigo: true, modalidad: true, tipo: true } },
         cotizacion: { select: { id: true, folio: true, titulo: true } },
         pagos_parciales: {
           orderBy: { fecha: 'asc' },
@@ -58,7 +60,12 @@ export default async function FacturacionPage() {
       orderBy: { createdAt: 'desc' }
     });
     proyectos = await prisma.proyecto.findMany({
-      select: { id: true, nombre: true, codigo: true },
+      select: { id: true, nombre: true, codigo: true, cliente_id: true, cliente: { select: { nombre: true, empresa: true } } },
+      orderBy: { createdAt: 'desc' }
+    });
+    servicios = await prisma.servicioCliente.findMany({
+      where: { estado: { not: 'CANCELADO' } },
+      select: { id: true, nombre: true, codigo: true, tipo: true, modalidad: true, cliente_id: true, cliente: { select: { nombre: true, empresa: true } } },
       orderBy: { createdAt: 'desc' }
     });
   } catch (e) {
@@ -67,7 +74,7 @@ export default async function FacturacionPage() {
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <FacturacionClient facturas={facturas} clientes={clientes} catalog={catalog} favoritos={favoritos} proyectos={proyectos} facturapiMode={facturapiMode} />
+      <FacturacionClient facturas={facturas} clientes={clientes} catalog={catalog} favoritos={favoritos} proyectos={proyectos} servicios={servicios} facturapiMode={facturapiMode} />
     </div>
   );
 }

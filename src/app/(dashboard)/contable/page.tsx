@@ -11,7 +11,8 @@ export default async function ContablePage() {
     include: { 
       linea_producto: true,
       producto_servicio: true,
-      proyecto: true 
+      proyecto: true,
+      servicio_cliente: { select: { id: true, codigo: true, nombre: true } }
     },
     orderBy: { fecha: 'desc' }
   });
@@ -103,6 +104,10 @@ export default async function ContablePage() {
       producto_servicio_id: m.producto_servicio_id,
       proyecto_id: m.proyecto_id,
       proyecto_nombre: m.proyecto?.nombre,
+      servicio_cliente_id: m.servicio_cliente_id,
+      servicio_cliente_nombre: m.servicio_cliente
+        ? `${m.servicio_cliente.codigo ? `${m.servicio_cliente.codigo} — ` : ''}${m.servicio_cliente.nombre}`
+        : null,
       producto_servicio_nombre: m.producto_servicio?.nombre,
       linea_producto_nombre: m.linea_producto?.nombre
     };

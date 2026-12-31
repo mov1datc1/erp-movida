@@ -778,6 +778,7 @@ export async function conciliarComprobante(params: {
               : factura.categoria || 'Ventas y Servicios',
           linea_producto_id: factura.linea_producto_id || null,
           proyecto_id: params.proyectoId || factura.proyecto_id || null,
+          servicio_cliente_id: factura.servicio_cliente_id || null,
           es_fiscal: factura.requiere_cfdi || Boolean(factura.uuid_sat),
         },
       });
@@ -797,6 +798,7 @@ export async function conciliarComprobante(params: {
             categoria_egreso: 'Comisiones Bancarias y Pasarelas',
             linea_producto_id: factura.linea_producto_id || null,
             proyecto_id: params.proyectoId || factura.proyecto_id || null,
+            servicio_cliente_id: factura.servicio_cliente_id || null,
             es_fiscal: false,
           },
         });

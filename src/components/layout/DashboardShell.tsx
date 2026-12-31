@@ -27,6 +27,7 @@ import {
   Briefcase,
   ShieldCheck,
   Bot,
+  Wrench,
 } from 'lucide-react';
 
 export type SidebarMenuItem = {
@@ -78,6 +79,8 @@ function ModuleIcon({ id, active }: { id: string; active: boolean }) {
       return <Headset className={cls} aria-hidden="true" />;
     case 'proyectos':
       return <FolderKanban className={cls} aria-hidden="true" />;
+    case 'servicios':
+      return <Wrench className={cls} aria-hidden="true" />;
     case 'contable':
       return <Landmark className={cls} aria-hidden="true" />;
     case 'crm':

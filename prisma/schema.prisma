@@ -77,6 +77,7 @@ model Cliente {
 
   oportunidades Oportunidad[]
   proyectos     Proyecto[]
+  servicios     ServicioCliente[]
   cotizaciones  Cotizacion[]
   facturas      Factura[]
   tareas        Tarea[]
@@ -452,6 +453,9 @@ model Factura {
   proyecto_id       String?
   proyecto          Proyecto?      @relation(fields: [proyecto_id], references: [id], onDelete: SetNull)
 
+  servicio_cliente_id String?
+  servicio_cliente    ServicioCliente? @relation(fields: [servicio_cliente_id], references: [id], onDelete: SetNull)
+
   // Recurrencia automática de facturas
   es_recurrente                Boolean   @default(false)
   recurrencia_activa           Boolean   @default(false)
@@ -653,6 +657,9 @@ model MovimientoFinanciero {
   proyecto_id       String?
   proyecto          Proyecto?      @relation(fields: [proyecto_id], references: [id], onDelete: SetNull)
 
+  servicio_cliente_id String?
+  servicio_cliente    ServicioCliente? @relation(fields: [servicio_cliente_id], references: [id], onDelete: SetNull)
+
   createdAt         DateTime          @default(now())
   updatedAt         DateTime          @updatedAt
 }
@@ -730,9 +737,57 @@ model ProductoServicio {
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
-  cotizacionItems   CotizacionItem[]
-  facturaItems      FacturaItem[]
-  movimientos       MovimientoFinanciero[]
+  cotizacionItems    CotizacionItem[]
+  facturaItems       FacturaItem[]
+  movimientos        MovimientoFinanciero[]
+  servicios_clientes ServicioCliente[]
+}
+
+// -------------------------------------
+// Módulo de Servicios por Cliente
+// -------------------------------------
+enum ServicioClienteStatus {
+  ACTIVO
+  EN_CURSO
+  PAUSADO
+  COMPLETADO
+  CANCELADO
+}
+
+enum ModalidadServicio {
+  RECURRENTE
+  PUNTUAL
+  BOLSA_HORAS
+}
+
+model ServicioCliente {
+  id                   String                @id @default(uuid())
+  codigo               String?               @unique // Ej: SRV-M101
+  nombre               String
+  descripcion          String?               @db.Text
+  tipo                 String?               // Soporte Técnico, Publicidad / Ads, Redes Sociales, Hosting, Staffing, etc.
+  modalidad            ModalidadServicio     @default(PUNTUAL)
+  estado               ServicioClienteStatus @default(ACTIVO)
+  moneda               String                @default("MXN") // MXN | USD
+  monto_estimado       Float?
+  fecha_inicio         DateTime?
+  fecha_fin            DateTime?
+  notas                String?               @db.Text
+
+  cliente_id           String
+  cliente              Cliente               @relation(fields: [cliente_id], references: [id], onDelete: Cascade)
+
+  producto_servicio_id String?
+  producto_servicio    ProductoServicio?     @relation(fields: [producto_servicio_id], references: [id], onDelete: SetNull)
+
+  facturas             Factura[]
+  movimientos          MovimientoFinanciero[]
+
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@index([cliente_id])
+  @@index([estado])
 }
 
 model CotizacionItem {

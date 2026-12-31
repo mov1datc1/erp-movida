@@ -553,6 +553,44 @@ export default function ClienteDetailClient({ cliente }: { cliente: any }) {
             </div>
           )}
 
+          {/* Servicios Card */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="bg-slate-50 px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-800">Servicios ({cliente.servicios?.length || 0})</h3>
+              <Link
+                href="/servicios"
+                className="text-teal-700 hover:bg-teal-50 p-1 rounded transition-colors"
+                title="Gestionar Servicios"
+              >
+                <Plus className="w-4 h-4" />
+              </Link>
+            </div>
+            {cliente.servicios?.length > 0 ? (
+              <div className="divide-y divide-slate-100">
+                {cliente.servicios.map((s: any) => (
+                  <Link
+                    key={s.id}
+                    href="/servicios"
+                    className="block p-3.5 hover:bg-slate-50 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-mono font-bold text-teal-700">{s.codigo || 'SRV'}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 font-semibold text-[10px]">
+                        {s.modalidad === 'RECURRENTE' ? 'Recurrente' : s.modalidad === 'BOLSA_HORAS' ? 'Bolsa Horas' : 'Puntual'} · {s.estado}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-slate-800 mt-0.5">{s.nombre}</p>
+                    {s.tipo && <p className="text-[11px] text-slate-500 mt-0.5">{s.tipo}</p>}
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400 text-center py-5 px-4">
+                Sin servicios registrados todavía para este cliente.
+              </p>
+            )}
+          </div>
+
         </div>
       </div>
     </div>

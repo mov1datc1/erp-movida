@@ -60,7 +60,7 @@ function buildItemsSummary(items: ReturnType<typeof normalizeFacturaItems>, fall
   return `${items[0].descripcion} (+${extra} ${extra === 1 ? 'concepto más' : 'conceptos más'})`;
 }
 
-export async function createPrefactura(data: { cliente_id: string, monto_total: number, cotizacion_id?: string, fecha_vencimiento?: string, descripcion?: string, notas?: string, linea_producto_id?: string, categoria?: string, proyecto_id?: string, items?: FacturaItemInput[] }) {
+export async function createPrefactura(data: { cliente_id: string, monto_total: number, cotizacion_id?: string, fecha_vencimiento?: string, descripcion?: string, notas?: string, linea_producto_id?: string, categoria?: string, proyecto_id?: string, servicio_cliente_id?: string, items?: FacturaItemInput[] }) {
   try {
     const folio = `PRE-${Math.floor(1000 + Math.random() * 9000)}`;
     const fechaVen = data.fecha_vencimiento ? new Date(`${data.fecha_vencimiento}T12:00:00Z`) : new Date(Date.now() + 15 * 24 * 60 * 60 * 1000);
@@ -87,7 +87,8 @@ export async function createPrefactura(data: { cliente_id: string, monto_total: 
         fecha_vencimiento: fechaVen,
         linea_producto_id: lineaFinal,
         categoria: data.categoria,
-        proyecto_id: data.proyecto_id || null,
+        proyecto_id: data.servicio_cliente_id ? null : (data.proyecto_id || null),
+        servicio_cliente_id: data.servicio_cliente_id || null,
         ...(normalizedItems.length > 0 && {
           items: {
             create: normalizedItems,
@@ -99,6 +100,7 @@ export async function createPrefactura(data: { cliente_id: string, monto_total: 
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
     if (data.cotizacion_id) {
       revalidatePath(`/crm/cotizaciones/${data.cotizacion_id}`);
     }
@@ -110,7 +112,7 @@ export async function createPrefactura(data: { cliente_id: string, monto_total: 
   }
 }
 
-export async function updatePrefactura(id: string, data: { cliente_id: string, monto_total: number, fecha_vencimiento?: string, descripcion?: string, notas?: string, linea_producto_id?: string, categoria?: string, detalle_horas?: string, numero_orden?: string, mes_servicio?: string, tipo_servicio?: string, plataformas?: string, proyecto_id?: string, items?: FacturaItemInput[] }) {
+export async function updatePrefactura(id: string, data: { cliente_id: string, monto_total: number, fecha_vencimiento?: string, descripcion?: string, notas?: string, linea_producto_id?: string, categoria?: string, detalle_horas?: string, numero_orden?: string, mes_servicio?: string, tipo_servicio?: string, plataformas?: string, proyecto_id?: string, servicio_cliente_id?: string, items?: FacturaItemInput[] }) {
   try {
     const existing = await prisma.factura.findUnique({ where: { id } });
     if (!existing) {
@@ -162,7 +164,8 @@ export async function updatePrefactura(id: string, data: { cliente_id: string, m
           mes_servicio: data.mes_servicio,
           tipo_servicio: data.tipo_servicio,
           plataformas: data.plataformas,
-          proyecto_id: data.proyecto_id || null,
+          proyecto_id: data.servicio_cliente_id ? null : (data.proyecto_id || null),
+          servicio_cliente_id: data.servicio_cliente_id || null,
           ...(fechaVen && !isLockedFinancially && { fecha_vencimiento: fechaVen }),
           ...(hasItemsPayload && !isLockedFinancially && normalizedItems.length > 0 && {
             items: {
@@ -175,6 +178,7 @@ export async function updatePrefactura(id: string, data: { cliente_id: string, m
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
     return { success: true };
   } catch (error) {
     console.error('Error updating prefactura:', error);
@@ -239,6 +243,7 @@ export async function markFacturaAsPagada(id: string, registerInFinance: boolean
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
     return { success: true };
   } catch (error) {
     console.error('Error marking factura pagada:', error);
@@ -602,6 +607,7 @@ export async function timbrarFacturaCFDI(facturaId: string, timbradoData: {
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
     revalidatePath('/oficina-virtual');
     return { success: true, factura: updatedFactura };
   } catch (error: any) {
@@ -624,7 +630,7 @@ export async function timbrarFacturaCFDI(facturaId: string, timbradoData: {
   }
 }
 
-export async function crearFacturaUSA(data: { cliente_id: string, monto_total: number, monto_mxn_estimado?: number, descripcion?: string, notas?: string, linea_producto_id?: string, categoria?: string, detalle_horas?: string, numero_orden?: string, proyecto_id?: string, items?: FacturaItemInput[] }) {
+export async function crearFacturaUSA(data: { cliente_id: string, monto_total: number, monto_mxn_estimado?: number, descripcion?: string, notas?: string, linea_producto_id?: string, categoria?: string, detalle_horas?: string, numero_orden?: string, proyecto_id?: string, servicio_cliente_id?: string, items?: FacturaItemInput[] }) {
   try {
     // Buscar la última factura USA para obtener el número actual
     const lastUsa = await prisma.factura.findFirst({
@@ -664,7 +670,8 @@ export async function crearFacturaUSA(data: { cliente_id: string, monto_total: n
         categoria: data.categoria || 'Ventas Internacionales',
         detalle_horas: data.detalle_horas,
         numero_orden: data.numero_orden,
-        proyecto_id: data.proyecto_id || null,
+        proyecto_id: data.servicio_cliente_id ? null : (data.proyecto_id || null),
+        servicio_cliente_id: data.servicio_cliente_id || null,
         ...(normalizedItems.length > 0 && {
           items: { create: normalizedItems },
         }),
@@ -679,7 +686,7 @@ export async function crearFacturaUSA(data: { cliente_id: string, monto_total: n
   }
 }
 
-export async function crearFacturaMX(data: { cliente_id: string, monto_total: number, descripcion?: string, notas?: string, linea_producto_id?: string, categoria?: string, mes_servicio?: string, tipo_servicio?: string, plataformas?: string, proyecto_id?: string, items?: FacturaItemInput[] }) {
+export async function crearFacturaMX(data: { cliente_id: string, monto_total: number, descripcion?: string, notas?: string, linea_producto_id?: string, categoria?: string, mes_servicio?: string, tipo_servicio?: string, plataformas?: string, proyecto_id?: string, servicio_cliente_id?: string, items?: FacturaItemInput[] }) {
   try {
     const currentDate = new Date();
     const currentYear = currentDate.getFullYear();
@@ -736,7 +743,8 @@ export async function crearFacturaMX(data: { cliente_id: string, monto_total: nu
         mes_servicio: data.mes_servicio,
         tipo_servicio: data.tipo_servicio,
         plataformas: data.plataformas,
-        proyecto_id: data.proyecto_id || null,
+        proyecto_id: data.servicio_cliente_id ? null : (data.proyecto_id || null),
+        servicio_cliente_id: data.servicio_cliente_id || null,
         ...(normalizedItems.length > 0 && {
           items: { create: normalizedItems },
         }),
@@ -791,6 +799,7 @@ export async function configurarRecurrenciaFactura(
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
     revalidatePath('/oficina-virtual');
     return { success: true, factura: updated };
   } catch (error: any) {
@@ -805,6 +814,7 @@ export async function ejecutarFacturasRecurrentesAction() {
     const res = await processRecurringInvoices({ triggeredBy: 'Facturación ERP' });
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
     revalidatePath('/oficina-virtual');
     return { success: true, ...res };
   } catch (error: any) {
@@ -1124,6 +1134,7 @@ export async function timbrarComplementoPagoREP(pagoId: string, repData: Timbrad
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
     revalidatePath('/oficina-virtual');
     return { success: true, pago: updatedPago };
   } catch (error: any) {
@@ -1376,6 +1387,7 @@ export async function cancelarFacturaCFDI(
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
     revalidatePath('/oficina-virtual');
 
     return {
@@ -1460,6 +1472,7 @@ export async function consultarEstatusCancelacionCFDI(facturaId: string): Promis
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
 
     const statusMsgMap: Record<string, string> = {
       accepted: '¡Confirmado por el SAT! La factura quedó CANCELADA y su Acuse (PDF/XML) ya está disponible.',
@@ -1569,6 +1582,7 @@ export async function cancelarComplementoPagoREP(
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
 
     return {
       success: true,
@@ -1659,6 +1673,7 @@ export async function revertirPruebaSandboxCFDI(facturaId: string) {
 
     revalidatePath('/crm/facturacion');
     revalidatePath('/contable');
+    revalidatePath('/servicios');
     return { success: true };
   } catch (error: any) {
     console.error('Error revirtiendo prueba Sandbox:', error);

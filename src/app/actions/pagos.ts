@@ -68,6 +68,7 @@ export async function registrarPagoParcialCxC(
         categoria_ingreso: factura.categoria || 'Ventas y Servicios',
         linea_producto_id: factura.linea_producto_id,
         proyecto_id: factura.proyecto_id,
+        servicio_cliente_id: factura.servicio_cliente_id,
         es_fiscal: factura.requiere_cfdi || Boolean(factura.uuid_sat),
       },
     });
@@ -86,6 +87,7 @@ export async function registrarPagoParcialCxC(
           categoria_egreso: 'Comisiones Bancarias y Pasarelas',
           linea_producto_id: factura.linea_producto_id,
           proyecto_id: factura.proyecto_id,
+          servicio_cliente_id: factura.servicio_cliente_id,
           es_fiscal: false,
         },
       });

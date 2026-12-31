@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState, useMemo, useRef } from 'react';
-import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt, FlaskConical, RotateCcw, Eye, Building2, FolderArchive, Ban } from "lucide-react";
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { Plus, Search, FileText, CheckCircle, Clock, AlertTriangle, Loader2, DollarSign, Download, Calendar, Filter, FileSpreadsheet, Printer, CheckSquare, Star, Trash2, ChevronDown, Check, Globe, FolderKanban, Wrench, Package, StickyNote, X, Repeat, ShieldCheck, Mail, AlertCircle, CheckCircle2, Info, Send, Receipt, FlaskConical, RotateCcw, Eye, Building2, FolderArchive, Ban } from "lucide-react";
 import * as XLSX from 'xlsx';
 import {
   EstadoCuentaPreviewModal,
@@ -14,6 +14,7 @@ import {
 import { ExpedienteFiscalModal } from '@/components/fiscal/ExpedienteFiscalModal';
 import { createPrefactura, updatePrefactura, markFacturaAsPagada, saveFavoritoCXC, deleteFavoritoCXC, solicitarFacturacionCFDI, timbrarFacturaCFDI, timbrarComplementoPagoREP, reenviarComplementoPagoREP, revertirPruebaSandboxCFDI, crearFacturaUSA, crearFacturaMX, eliminarFactura, configurarRecurrenciaFactura, ejecutarFacturasRecurrentesAction, generarFacturaRecurrenteIndividualAction, type TimbradoItemOverride } from './actions';
 import { registrarPagoParcialCxC } from '@/app/actions/pagos';
+import { createServicioCliente } from '@/app/(dashboard)/servicios/actions';
 import QRCode from 'react-qr-code';
 import { SatClaveSelector } from '@/components/fiscal/SatClaveSelector';
 import { CsfUploaderCard, type CsfResultPayload } from '@/components/fiscal/CsfUploaderCard';
@@ -188,7 +189,16 @@ function numeroALetras(num: number, currency: string = 'USD'): string {
   if (data.enteros === 0) return `CERO ${data.centavos.toString().padStart(2, '0')}/100 ${currency}`;
   return `${Millones(data.enteros).trim()} ${data.centavos.toString().padStart(2, '0')}/100 ${currency}`;
 }
-export function FacturacionClient({ facturas, clientes, catalog = [], favoritos = [], proyectos = [], facturapiMode = null }: { facturas: any[], clientes: any[], catalog?: any[], favoritos?: any[], proyectos?: any[], facturapiMode?: 'test' | 'live' | null }) {
+export function FacturacionClient({ facturas, clientes, catalog = [], favoritos = [], proyectos = [], servicios = [], facturapiMode = null }: { facturas: any[], clientes: any[], catalog?: any[], favoritos?: any[], proyectos?: any[], servicios?: any[], facturapiMode?: 'test' | 'live' | null }) {
+  const [serviciosList, setServiciosList] = useState<any[]>(servicios);
+  useEffect(() => {
+    setServiciosList(servicios);
+  }, [servicios]);
+  const [showQuickServiceForm, setShowQuickServiceForm] = useState(false);
+  const [quickServiceName, setQuickServiceName] = useState('');
+  const [quickServiceTipo, setQuickServiceTipo] = useState('Soporte Técnico / Reparación');
+  const [quickServiceModalidad, setQuickServiceModalidad] = useState<'PUNTUAL' | 'RECURRENTE' | 'BOLSA_HORAS'>('PUNTUAL');
+  const [quickServiceSaving, setQuickServiceSaving] = useState(false);
   const [activeTab, setActiveTab] = useState<'por_cobrar' | 'historial' | 'facturacion' | 'usa' | 'mx'>('por_cobrar');
   const [searchTerm, setSearchTerm] = useState('');
   const [dateFilter, setDateFilter] = useState('all');
@@ -228,7 +238,8 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
     mes_servicio: '',
     tipo_servicio: '',
     plataformas: '',
-    proyecto_id: ''
+    proyecto_id: '',
+    servicio_cliente_id: ''
   });
   const [items, setItems] = useState<EditableFacturaItem[]>([createEmptyItem()]);
 
@@ -653,9 +664,15 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
   const filteredFacturas = useMemo(() => {
     return facturas.filter(f => {
       // Search
-      const matchesSearch = f.folio.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                            f.cliente.nombre.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                            (f.cliente.empresa && f.cliente.empresa.toLowerCase().includes(searchTerm.toLowerCase()));
+      const q = searchTerm.toLowerCase();
+      const matchesSearch = !q ||
+                            f.folio.toLowerCase().includes(q) || 
+                            f.cliente.nombre.toLowerCase().includes(q) ||
+                            (f.cliente.empresa && f.cliente.empresa.toLowerCase().includes(q)) ||
+                            (f.proyecto?.nombre && f.proyecto.nombre.toLowerCase().includes(q)) ||
+                            (f.proyecto?.codigo && f.proyecto.codigo.toLowerCase().includes(q)) ||
+                            (f.servicio_cliente?.nombre && f.servicio_cliente.nombre.toLowerCase().includes(q)) ||
+                            (f.servicio_cliente?.codigo && f.servicio_cliente.codigo.toLowerCase().includes(q));
       if (!matchesSearch) return false;
 
       // Tab Filter
@@ -753,7 +770,8 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
     mes_servicio: '',
     tipo_servicio: '',
     plataformas: '',
-    proyecto_id: ''
+    proyecto_id: '',
+    servicio_cliente_id: ''
   };
 
   const openNewModal = () => {
@@ -763,11 +781,15 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
     setItems([createEmptyItem()]);
     setShowFavoritos(false);
     setFavSearchTerm('');
+    setShowQuickServiceForm(false);
+    setQuickServiceName('');
     setIsModalOpen(true);
   };
 
   const openEditModal = (factura: any) => {
     setEditingId(factura.id);
+    setShowQuickServiceForm(false);
+    setQuickServiceName('');
     setFormData({
       cliente_id: factura.cliente_id,
       monto_total: factura.monto_total.toString(),
@@ -782,7 +804,8 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
       mes_servicio: factura.mes_servicio || '',
       tipo_servicio: factura.tipo_servicio || '',
       plataformas: factura.plataformas || '',
-      proyecto_id: factura.proyecto_id || ''
+      proyecto_id: factura.proyecto_id || '',
+      servicio_cliente_id: factura.servicio_cliente_id || ''
     });
     if (Array.isArray(factura.items) && factura.items.length > 0) {
       setItems(
@@ -899,6 +922,11 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
         Cliente: f.cliente.nombre,
         Empresa: f.cliente.empresa || '',
         Concepto: f.descripcion || '',
+        Proyecto_o_Servicio: f.servicio_cliente
+          ? `Servicio: ${f.servicio_cliente.codigo ? `${f.servicio_cliente.codigo} - ` : ''}${f.servicio_cliente.nombre}`
+          : f.proyecto
+            ? `Proyecto: ${f.proyecto.codigo ? `${f.proyecto.codigo} - ` : ''}${f.proyecto.nombre}`
+            : '',
         Moneda: f.es_usa ? 'USD' : 'MXN',
         Monto_Total: Number(f.monto_total || 0),
         Pagado: pagado,
@@ -1491,7 +1519,7 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                             Nota: {f.notas}
                           </p>
                         )}
-                        {(f.cotizacion || f.proyecto) && (
+                        {(f.cotizacion || f.proyecto || f.servicio_cliente) && (
                           <div className="flex flex-wrap items-center gap-1.5 mt-1">
                             {f.cotizacion && (
                               <a
@@ -1513,6 +1541,19 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                               >
                                 <FolderKanban className="w-2.5 h-2.5" />
                                 {f.proyecto.codigo || f.proyecto.nombre}
+                              </a>
+                            )}
+                            {f.servicio_cliente && (
+                              <a
+                                href="/servicios"
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold hover:bg-teal-100 max-w-[200px] truncate"
+                                title={`Servicio: ${f.servicio_cliente.codigo ? `${f.servicio_cliente.codigo} — ` : ''}${f.servicio_cliente.nombre}`}
+                              >
+                                <Wrench className="w-2.5 h-2.5 shrink-0" />
+                                <span className="truncate">
+                                  {f.servicio_cliente.codigo ? `${f.servicio_cliente.codigo} · ` : ''}{f.servicio_cliente.nombre}
+                                </span>
                               </a>
                             )}
                           </div>
@@ -1905,7 +1946,8 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                   mes_servicio: formData.mes_servicio,
                   tipo_servicio: formData.tipo_servicio,
                   plataformas: formData.plataformas,
-                  proyecto_id: formData.proyecto_id || undefined,
+                  proyecto_id: formData.servicio_cliente_id ? undefined : (formData.proyecto_id || undefined),
+                  servicio_cliente_id: formData.servicio_cliente_id || undefined,
                   items: payloadItems,
                 });
               } else {
@@ -1920,7 +1962,8 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     categoria: formData.categoria || 'Ventas Internacionales',
                     detalle_horas: formData.detalle_horas,
                     numero_orden: formData.numero_orden,
-                    proyecto_id: formData.proyecto_id || undefined,
+                    proyecto_id: formData.servicio_cliente_id ? undefined : (formData.proyecto_id || undefined),
+                    servicio_cliente_id: formData.servicio_cliente_id || undefined,
                     items: payloadItems,
                   });
                 } else if (activeTab === 'mx') {
@@ -1934,7 +1977,8 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     mes_servicio: formData.mes_servicio,
                     tipo_servicio: formData.tipo_servicio,
                     plataformas: formData.plataformas,
-                    proyecto_id: formData.proyecto_id || undefined,
+                    proyecto_id: formData.servicio_cliente_id ? undefined : (formData.proyecto_id || undefined),
+                    servicio_cliente_id: formData.servicio_cliente_id || undefined,
                     items: payloadItems,
                   });
                 } else {
@@ -1946,7 +1990,8 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                     notas: formData.notas,
                     linea_producto_id: firstLineaId,
                     categoria: formData.categoria,
-                    proyecto_id: formData.proyecto_id || undefined,
+                    proyecto_id: formData.servicio_cliente_id ? undefined : (formData.proyecto_id || undefined),
+                    servicio_cliente_id: formData.servicio_cliente_id || undefined,
                     items: payloadItems,
                   });
                 }
@@ -2436,22 +2481,193 @@ export function FacturacionClient({ facturas, clientes, catalog = [], favoritos 
                 </div>
                 </div>
 
-                {/* Proyecto Asociado (optional) */}
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">
-                    <span className="flex items-center gap-1.5"><FolderKanban className="w-3.5 h-3.5 text-primary" /> Proyecto Asociado</span>
-                  </label>
-                  <select
-                    value={formData.proyecto_id}
-                    onChange={e => setFormData({...formData, proyecto_id: e.target.value})}
-                    className="w-full rounded-xl border border-slate-200 px-4 py-2.5 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all font-medium text-slate-800 bg-white"
-                  >
-                    <option value="">-- Sin proyecto --</option>
-                    {proyectos.map((p: any) => (
-                      <option key={p.id} value={p.id}>{p.codigo ? `${p.codigo} — ` : ''}{p.nombre}</option>
-                    ))}
-                  </select>
-                </div>
+                {/* Proyecto o Servicio Asociado */}
+                {(() => {
+                  const selectedClienteId = formData.cliente_id;
+                  const clienteServicios = selectedClienteId
+                    ? serviciosList.filter((s: any) => s.cliente_id === selectedClienteId)
+                    : [];
+                  const otrosServicios = selectedClienteId
+                    ? serviciosList.filter((s: any) => s.cliente_id !== selectedClienteId)
+                    : serviciosList;
+                  const clienteProyectos = selectedClienteId
+                    ? proyectos.filter((p: any) => p.cliente_id === selectedClienteId)
+                    : [];
+                  const otrosProyectos = selectedClienteId
+                    ? proyectos.filter((p: any) => p.cliente_id !== selectedClienteId)
+                    : proyectos;
+
+                  const currentAssociationValue = formData.servicio_cliente_id
+                    ? `servicio:${formData.servicio_cliente_id}`
+                    : formData.proyecto_id
+                      ? `proyecto:${formData.proyecto_id}`
+                      : '';
+
+                  const handleAssociationChange = (val: string) => {
+                    if (!val) {
+                      setFormData({ ...formData, proyecto_id: '', servicio_cliente_id: '' });
+                    } else if (val.startsWith('servicio:')) {
+                      setFormData({ ...formData, servicio_cliente_id: val.slice('servicio:'.length), proyecto_id: '' });
+                    } else if (val.startsWith('proyecto:')) {
+                      setFormData({ ...formData, proyecto_id: val.slice('proyecto:'.length), servicio_cliente_id: '' });
+                    }
+                  };
+
+                  const handleQuickCreateService = async () => {
+                    if (!selectedClienteId || !quickServiceName.trim()) return;
+                    setQuickServiceSaving(true);
+                    const res: any = await createServicioCliente({
+                      cliente_id: selectedClienteId,
+                      nombre: quickServiceName.trim(),
+                      tipo: quickServiceTipo,
+                      modalidad: quickServiceModalidad,
+                      moneda: activeTab === 'usa' ? 'USD' : 'MXN',
+                    });
+                    setQuickServiceSaving(false);
+                    if (res.success && res.servicio) {
+                      setServiciosList((prev) => [res.servicio, ...prev]);
+                      setFormData((prev) => ({
+                        ...prev,
+                        servicio_cliente_id: res.servicio.id,
+                        proyecto_id: '',
+                      }));
+                      setQuickServiceName('');
+                      setShowQuickServiceForm(false);
+                      showNotification(`Servicio "${res.servicio.codigo} — ${res.servicio.nombre}" creado y asociado.`, 'success');
+                    } else {
+                      showNotification(res.error || 'No se pudo crear el servicio.', 'error');
+                    }
+                  };
+
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-sm font-medium text-slate-700">
+                          <span className="flex items-center gap-1.5">
+                            {formData.servicio_cliente_id ? (
+                              <Wrench className="w-3.5 h-3.5 text-teal-600" />
+                            ) : (
+                              <FolderKanban className="w-3.5 h-3.5 text-primary" />
+                            )}
+                            Asociar a Proyecto o Servicio
+                          </span>
+                        </label>
+                        {selectedClienteId && (
+                          <button
+                            type="button"
+                            onClick={() => setShowQuickServiceForm((v) => !v)}
+                            className="text-xs font-bold text-teal-700 hover:text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-1 rounded-lg inline-flex items-center gap-1 transition-colors"
+                          >
+                            <Plus className="w-3 h-3" />
+                            {showQuickServiceForm ? 'Cerrar' : 'Crear servicio rápido'}
+                          </button>
+                        )}
+                      </div>
+
+                      <select
+                        value={currentAssociationValue}
+                        onChange={(e) => handleAssociationChange(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 px-4 py-2.5 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all font-medium text-slate-800 bg-white text-sm"
+                      >
+                        <option value="">-- Sin proyecto ni servicio asociado --</option>
+                        {clienteServicios.length > 0 && (
+                          <optgroup label="Servicios de este cliente">
+                            {clienteServicios.map((s: any) => (
+                              <option key={s.id} value={`servicio:${s.id}`}>
+                                [Servicio] {s.codigo ? `${s.codigo} — ` : ''}{s.nombre} ({s.modalidad === 'RECURRENTE' ? 'Recurrente' : s.modalidad === 'BOLSA_HORAS' ? 'Bolsa Horas' : 'Puntual'})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {clienteProyectos.length > 0 && (
+                          <optgroup label="Proyectos de este cliente">
+                            {clienteProyectos.map((p: any) => (
+                              <option key={p.id} value={`proyecto:${p.id}`}>
+                                [Proyecto] {p.codigo ? `${p.codigo} — ` : ''}{p.nombre}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {otrosServicios.length > 0 && (
+                          <optgroup label={selectedClienteId ? 'Otros servicios (otros clientes)' : 'Servicios registrados'}>
+                            {otrosServicios.map((s: any) => (
+                              <option key={s.id} value={`servicio:${s.id}`}>
+                                [Servicio] {s.codigo ? `${s.codigo} — ` : ''}{s.nombre}{s.cliente?.nombre ? ` (${s.cliente.nombre})` : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {otrosProyectos.length > 0 && (
+                          <optgroup label={selectedClienteId ? 'Otros proyectos (otros clientes)' : 'Proyectos registrados'}>
+                            {otrosProyectos.map((p: any) => (
+                              <option key={p.id} value={`proyecto:${p.id}`}>
+                                [Proyecto] {p.codigo ? `${p.codigo} — ` : ''}{p.nombre}{p.cliente?.nombre ? ` (${p.cliente.nombre})` : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+
+                      {showQuickServiceForm && selectedClienteId && (
+                        <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2.5 animate-in fade-in duration-150">
+                          <div className="flex items-center gap-1.5 text-xs font-extrabold text-teal-900">
+                            <Wrench className="w-3.5 h-3.5" />
+                            Nuevo Servicio para el cliente seleccionado
+                          </div>
+                          <input
+                            type="text"
+                            value={quickServiceName}
+                            onChange={(e) => setQuickServiceName(e.target.value)}
+                            placeholder="Ej. Reparación de laptop / Soporte TI / Campañas Ads..."
+                            className="w-full rounded-lg border border-teal-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 outline-none focus:border-teal-500"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <select
+                              value={quickServiceTipo}
+                              onChange={(e) => setQuickServiceTipo(e.target.value)}
+                              className="rounded-lg border border-teal-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none"
+                            >
+                              <option value="Soporte Técnico / Reparación">Soporte Técnico / Reparación</option>
+                              <option value="Publicidad / Ads (Google & Meta)">Publicidad / Ads (Google & Meta)</option>
+                              <option value="Redes Sociales / Contenido">Redes Sociales / Contenido</option>
+                              <option value="Hosting, Dominio y Backup">Hosting, Dominio y Backup</option>
+                              <option value="Mantenimiento de Software">Mantenimiento de Software</option>
+                              <option value="Staffing / Consultoría Mensual">Staffing / Consultoría Mensual</option>
+                              <option value="Otro Servicio">Otro Servicio</option>
+                            </select>
+                            <select
+                              value={quickServiceModalidad}
+                              onChange={(e) => setQuickServiceModalidad(e.target.value as any)}
+                              className="rounded-lg border border-teal-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none"
+                            >
+                              <option value="PUNTUAL">Puntual / Independiente</option>
+                              <option value="RECURRENTE">Recurrente (mensual)</option>
+                              <option value="BOLSA_HORAS">Bolsa de Horas</option>
+                            </select>
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setShowQuickServiceForm(false)}
+                              className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-white"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={quickServiceSaving || !quickServiceName.trim()}
+                              onClick={handleQuickCreateService}
+                              className="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              {quickServiceSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                              Guardar y Asociar
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
               <div className="flex gap-3 pt-4">
                 <button 

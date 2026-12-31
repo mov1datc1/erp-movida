@@ -29,6 +29,8 @@ type Movimiento = {
   producto_servicio_id?: string | null;
   proyecto_id?: string | null;
   proyecto_nombre?: string | null;
+  servicio_cliente_id?: string | null;
+  servicio_cliente_nombre?: string | null;
   producto_servicio_nombre?: string | null;
   linea_producto_nombre?: string | null;
 };
@@ -104,6 +106,7 @@ export default function ContableClient({
         m.descripcion,
         m.categoria,
         m.proyecto_nombre,
+        m.servicio_cliente_nombre,
         m.producto_servicio_nombre,
         m.linea_producto_nombre,
         m.origen,
@@ -121,7 +124,7 @@ export default function ContableClient({
       Tipo: m.tipo,
       Descripción: m.descripcion,
       Categoría: m.categoria || 'Sin categoría',
-      Proyecto: m.proyecto_nombre || '',
+      'Proyecto / Servicio Cliente': m.servicio_cliente_nombre || m.proyecto_nombre || '',
       'Línea / Servicio': [m.linea_producto_nombre, m.producto_servicio_nombre].filter(Boolean).join(' > '),
       Origen: m.origen || '',
       Fiscal: m.es_fiscal ? 'Sí' : 'No',
@@ -136,7 +139,7 @@ export default function ContableClient({
       Tipo: 'TOTAL NETO',
       Descripción: `Ingresos: ${totalIng.toFixed(2)} | Egresos: ${totalEgr.toFixed(2)}`,
       Categoría: '',
-      Proyecto: '',
+      'Proyecto / Servicio Cliente': '',
       'Línea / Servicio': '',
       Origen: '',
       Fiscal: '',
@@ -456,12 +459,17 @@ export default function ContableClient({
                         {mov.proyecto_nombre && (
                           <div className="text-sm font-medium text-slate-800 mb-0.5">{mov.proyecto_nombre}</div>
                         )}
+                        {mov.servicio_cliente_nombre && (
+                          <div className="inline-flex items-center px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200 text-xs font-semibold mb-0.5">
+                            {mov.servicio_cliente_nombre}
+                          </div>
+                        )}
                         {(mov.producto_servicio_nombre || mov.linea_producto_nombre) && (
                           <div className="text-xs text-slate-500">
                             {mov.linea_producto_nombre} {mov.producto_servicio_nombre ? `> ${mov.producto_servicio_nombre}` : ''}
                           </div>
                         )}
-                        {!mov.proyecto_nombre && !mov.producto_servicio_nombre && !mov.linea_producto_nombre && (
+                        {!mov.proyecto_nombre && !mov.servicio_cliente_nombre && !mov.producto_servicio_nombre && !mov.linea_producto_nombre && (
                           <span className="text-xs text-slate-400">N/A</span>
                         )}
                       </td>

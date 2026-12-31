@@ -162,6 +162,7 @@ async function createInvoiceFromTemplate(
       cliente_id: tpl.cliente_id,
       linea_producto_id: tpl.linea_producto_id,
       proyecto_id: tpl.proyecto_id,
+      servicio_cliente_id: tpl.servicio_cliente_id,
       factura_origen_id: tpl.id,
       items:
         Array.isArray(tpl.items) && tpl.items.length > 0
